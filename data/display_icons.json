@@ -1,0 +1,9 @@
+{
+  "items": [
+    { "name": "Огромный подарок", "file": "ogromnyi.png" },
+    { "name": "Большой подарок", "file": "bolshoi.png" },
+    { "name": "Обычный подарок", "file": "obychnyi.png" },
+    { "name": "Маленький подарок", "file": "malenkii.png" },
+    { "name": "Скромный подарок", "file": "skromnyi.png" }
+  ]
+}

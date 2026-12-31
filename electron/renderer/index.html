@@ -89,6 +89,28 @@
   .scanTotals b { color: var(--gold); }
   .scanTotals .profit b { color: var(--green); }
   .scanError { color: #ff9c9c; font-size: 13px; margin-top: 8px; }
+
+  .modalBackdrop { position: fixed; inset: 0; background: rgba(7,8,11,.72); backdrop-filter: blur(4px);
+    display: none; align-items: center; justify-content: center; z-index: 50; padding: 24px; }
+  .modalBackdrop.show { display: flex; }
+  .modal { width: min(680px, 100%); max-height: 100%; overflow: auto; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px; box-shadow: 0 24px 70px rgba(0,0,0,.55); }
+  .modalHead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  .modalHead h2 { margin: 0; font-size: 17px; }
+  .priceRows { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .priceRow { display: grid; grid-template-columns: 38px 1fr 108px 108px 32px; gap: 8px; align-items: center; }
+  .priceRow .colCap { display: none; }
+  .priceHead { display: grid; grid-template-columns: 38px 1fr 108px 108px 32px; gap: 8px; margin-top: 12px;
+    font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); font-weight: 700; }
+  .priceRow input { padding: 8px 10px; }
+  .priceRow input[type=number] { font-family: ui-monospace, monospace; }
+  .priceRow .remove { padding: 6px 0; text-align: center; }
+  .modalFoot { display: flex; align-items: center; gap: 8px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .modalFoot .spacer { flex: 1; }
+  .priceRow input.nameInput { font-family: inherit; font-size: 13px; }
+  .priceThumb { width: 36px; height: 36px; border-radius: 8px; background: #14161b; border: 1px solid var(--line);
+    display: grid; place-items: center; overflow: hidden; color: var(--muted); font-size: 16px; font-weight: 700; flex: none; }
+  .priceThumb img { width: 34px; height: 34px; object-fit: contain; display: block; }
 </style>
 </head>
 <body>
@@ -129,6 +151,7 @@
       <div class="card">
         <h3>Управление</h3>
         <div class="row">
+          <button id="btnPrices" class="primary">Настроить цены</button>
           <button id="btnRestart">Перезапустить бота</button>
           <button id="btnCheckUpdate">Проверить обновления</button>
           <button id="btnData" class="ghost">Папка данных</button>
@@ -158,6 +181,26 @@
       </div>
     </div>
   </main>
+
+
+  <div id="priceModal" class="modalBackdrop">
+    <div class="modal">
+      <div class="modalHead">
+        <h2>Цены предметов</h2>
+        <button id="btnClosePrices" class="ghost" style="padding:4px 10px">×</button>
+      </div>
+      <div class="hint">Скуп — по какой цене покупаешь, Аукцион — по какой выставляешь (выручка на руки считается минус комиссия 5%). Цены применяются сразу: и в локальном расчёте, и в Discord-боте.</div>
+      <div class="priceHead"><span></span><span>Предмет</span><span>Скуп, ₽</span><span>Аукцион, ₽</span><span></span></div>
+      <div id="priceRows" class="priceRows"></div>
+      <div class="row" style="margin-top:10px"><button id="btnAddPrice" class="ghost">+ Добавить предмет</button></div>
+      <div class="modalFoot">
+        <span id="priceMsg" class="hint"></span>
+        <div class="spacer"></div>
+        <button id="btnCancelPrices">Отмена</button>
+        <button id="btnSavePrices" class="primary">Сохранить</button>
+      </div>
+    </div>
+  </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -347,6 +390,74 @@ window.addEventListener('paste', (e) => {
   }
 });
 window.scmath.onLocalScan((res) => renderScanResult(res));
+
+
+// ---- price settings modal ----
+let priceItems = [];
+const priceModal = $('priceModal');
+const priceRows = $('priceRows');
+const priceMsg = $('priceMsg');
+
+function renderPriceRows() {
+  priceRows.innerHTML = '';
+  priceItems.forEach((it, idx) => {
+    const row = document.createElement('div');
+    row.className = 'priceRow';
+    const thumb = document.createElement('div');
+    thumb.className = 'priceThumb';
+    if (it.icon) {
+      const img = document.createElement('img');
+      img.src = it.icon; img.alt = '';
+      thumb.appendChild(img);
+    } else {
+      thumb.textContent = (it.name || '?').trim().slice(0, 1).toUpperCase() || '?';
+    }
+    const name = document.createElement('input');
+    name.type = 'text'; name.className = 'nameInput'; name.placeholder = 'Название предмета'; name.value = it.name || '';
+    name.addEventListener('input', () => { priceItems[idx].name = name.value; });
+    const buy = document.createElement('input');
+    buy.type = 'number'; buy.min = '0'; buy.step = '1'; buy.placeholder = '0'; buy.value = it.buy != null && it.buy !== '' ? it.buy : '';
+    buy.addEventListener('input', () => { priceItems[idx].buy = buy.value; });
+    const sell = document.createElement('input');
+    sell.type = 'number'; sell.min = '0'; sell.step = '1'; sell.placeholder = '0'; sell.value = it.sell != null && it.sell !== '' ? it.sell : '';
+    sell.addEventListener('input', () => { priceItems[idx].sell = sell.value; });
+    const rm = document.createElement('button');
+    rm.className = 'ghost remove'; rm.textContent = '×'; rm.title = 'Удалить';
+    rm.onclick = () => { priceItems.splice(idx, 1); renderPriceRows(); };
+    row.append(thumb, name, buy, sell, rm);
+    priceRows.appendChild(row);
+  });
+}
+async function openPricesModal() {
+  priceMsg.textContent = 'Загружаю…';
+  priceModal.classList.add('show');
+  try {
+    const r = await window.scmath.getPrices();
+    priceItems = (r && r.items ? r.items : []).map(x => ({ name: x.name || '', buy: x.buy, sell: x.sell, icon: x.icon || null }));
+    renderPriceRows();
+    priceMsg.textContent = '';
+  } catch (e) { priceMsg.textContent = 'Не удалось загрузить цены'; }
+}
+function closePricesModal() { priceModal.classList.remove('show'); priceMsg.textContent = ''; }
+$('btnPrices').onclick = openPricesModal;
+$('btnClosePrices').onclick = closePricesModal;
+$('btnCancelPrices').onclick = closePricesModal;
+$('btnAddPrice').onclick = () => { priceItems.push({ name: '', buy: '', sell: '', icon: null }); renderPriceRows(); priceRows.lastElementChild.querySelector('input.nameInput').focus(); };
+$('btnSavePrices').onclick = async () => {
+  priceMsg.textContent = 'Сохраняю…';
+  const payload = priceItems.map(it => ({ name: String(it.name || '').trim(), buy: Number(it.buy), sell: Number(it.sell) })).filter(x => x.name);
+  try {
+    const r = await window.scmath.savePrices(payload);
+    if (!r || !r.ok) { priceMsg.textContent = 'Ошибка: ' + ((r && r.error) || 'не удалось сохранить'); return; }
+    priceItems = r.items.map(x => ({ name: x.name, buy: x.buy, sell: x.sell, icon: x.icon || null }));
+    renderPriceRows();
+    priceMsg.textContent = 'Сохранено — цены уже действуют.';
+    setTimeout(() => { if (priceModal.classList.contains('show')) closePricesModal(); }, 700);
+  } catch (e) { priceMsg.textContent = 'Ошибка сохранения'; }
+};
+priceModal.addEventListener('click', (e) => { if (e.target === priceModal) closePricesModal(); });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && priceModal.classList.contains('show')) closePricesModal(); });
+window.scmath.onOpenPrices(openPricesModal);
 
 </script>
 </body>

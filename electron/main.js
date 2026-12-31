@@ -55,6 +55,79 @@ function runLocalScan(imagePath) {
   });
 }
 
+function readPriceItems(fileName) {
+  try {
+    const d = JSON.parse(fs.readFileSync(path.join(dataDir, fileName), 'utf8'));
+    return Array.isArray(d.items) ? d.items : [];
+  } catch (e) { return []; }
+}
+const nameNorm = (x) => String(x || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').trim();
+function iconDataUrl(file) {
+  try { return 'data:image/png;base64,' + fs.readFileSync(file).toString('base64'); }
+  catch (e) { return null; }
+}
+function buildIconIndex() {
+  const display = new Map(), custom = new Map(), catalog = new Map();
+  try {
+    const di = JSON.parse(fs.readFileSync(path.join(dataDir, 'display_icons.json'), 'utf8')).items || [];
+    for (const d of di) if (d.name && d.file) display.set(nameNorm(d.name), path.join(dataDir, 'display_icons', d.file));
+  } catch (e) {}
+  try {
+    const ci = JSON.parse(fs.readFileSync(path.join(dataDir, 'custom_items.json'), 'utf8')).items || [];
+    for (const c of ci) custom.set(nameNorm(c.name), path.join(dataDir, 'custom_icons', c.id + '.png'));
+  } catch (e) {}
+  try {
+    const cat = JSON.parse(fs.readFileSync(path.join(dataDir, 'catalog.json'), 'utf8'));
+    for (const c of cat) if (c.icon) catalog.set(nameNorm(c.name), path.join(dataDir, 'stalzone-database', c.icon));
+  } catch (e) {}
+  return { display, custom, catalog };
+}
+function iconForName(name, index) {
+  const n = nameNorm(name);
+  if (!n) return null;
+  if (index.display.has(n)) return iconDataUrl(index.display.get(n));
+  if (index.custom.has(n)) return iconDataUrl(index.custom.get(n));
+  if (index.catalog.has(n)) return iconDataUrl(index.catalog.get(n));
+  return null;
+}
+function getPriceList() {
+  const buy = readPriceItems('default_prices.json');
+  const sell = readPriceItems('auction_prices.json');
+  const map = new Map();
+  for (const b of buy) {
+    const name = String(b.name || '').trim();
+    if (name) map.set(name, { name, buy: Number(b.price) || '', sell: '' });
+  }
+  for (const s of sell) {
+    const name = String(s.name || '').trim();
+    if (!name) continue;
+    if (!map.has(name)) map.set(name, { name, buy: '', sell: Number(s.price) || '' });
+    else map.get(name).sell = Number(s.price) || '';
+  }
+  const icons = buildIconIndex();
+  return [...map.values()].map(x => ({ ...x, icon: iconForName(x.name, icons) }));
+}
+function savePriceList(items) {
+  if (!Array.isArray(items)) return { ok: false, error: 'Неверный формат' };
+  const buy = [], sell = [];
+  const seen = new Set();
+  for (const it of items) {
+    const name = String(it && it.name || '').trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const b = Math.round(Number(it.buy));
+    const sl = Math.round(Number(it.sell));
+    if (Number.isFinite(b) && b > 0) buy.push({ name, price: b });
+    if (Number.isFinite(sl) && sl > 0) sell.push({ name, price: sl });
+  }
+  if (!buy.length && !sell.length) return { ok: false, error: 'Укажи хотя бы одну цену' };
+  try {
+    fs.writeFileSync(path.join(dataDir, 'default_prices.json'), JSON.stringify({ items: buy }, null, 2));
+    fs.writeFileSync(path.join(dataDir, 'auction_prices.json'), JSON.stringify({ items: sell }, null, 2));
+    return { ok: true, items: getPriceList() };
+  } catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
+}
+
 function seedData() {
   const seed = path.join(app.getAppPath(), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
@@ -75,6 +148,8 @@ function seedData() {
   // Always refresh static reference data on app updates
   for (const rel of ['catalog.json', 'icon_zm32.json']) copyRec(rel, true);
   copyRec('stalzone-database', true);
+  copyRec('display_icons', true);
+  copyRec('display_icons.json', true);
   copyRec('tess-cache', false);
   // User-editable files: seed only if absent
   for (const rel of ['default_prices.json', 'auction_prices.json', 'custom_items.json', 'custom_icons']) copyRec(rel, false);
@@ -158,6 +233,17 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.once('ready-to-show', () => {
     win.show();
+    if (process.env.SCMATH_OPEN_PRICES) {
+      setTimeout(() => { if (win && !win.isDestroyed()) win.webContents.send('open-prices'); }, 1200);
+    }
+    if (process.env.SCMATH_PRICES_TEST) {
+      setTimeout(async () => {
+        try {
+          const out = await win.webContents.executeJavaScript(`(async()=>{const p=await window.scmath.getPrices();if(!p.items.length)return 'empty';p.items[0].buy=Number(p.items[0].buy||0)+11;p.items[0].sell=Number(p.items[0].sell||0)+22;const r=await window.scmath.savePrices(p.items);const p2=await window.scmath.getPrices();return JSON.stringify({ok:r.ok,first:p2.items[0]});})()`);
+          console.log('prices test:', out);
+        } catch (e) { console.error('prices test error', e); }
+      }, 2600);
+    }
     if (process.env.SCMATH_SCAN_TEST) {
       setTimeout(async () => {
         try {
@@ -263,6 +349,9 @@ ipcMain.handle('scan-image', async (_e, data, filename) => {
     return res;
   } catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
 });
+ipcMain.handle('get-prices', () => ({ ok: true, items: getPriceList() }));
+ipcMain.handle('save-prices', (_e, items) => savePriceList(items));
+
 ipcMain.handle('pick-image', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }] });
   if (!r || r.canceled || !r.filePaths.length) return { cancelled: true };
