@@ -258,16 +258,15 @@ async function getGiftAuction(force) {
     const data = { ok: false, error: e && e.message ? e.message : String(e), gifts: giftsBase, credsSource: creds.source };
     return data;
   }
-  const gifts = [];
-  for (const g of giftsBase) {
+  const gifts = await Promise.all(giftsBase.map(async (g) => {
     const id = GIFT_IDS[g.name] || null;
     const out = { ...g, id };
     if (id) {
       try { out.market = await fetchGiftMarket(id, token); }
       catch (e) { out.marketError = e && e.message ? e.message : String(e); }
     }
-    gifts.push(out);
-  }
+    return out;
+  }));
   const data = { ok: true, gifts, credsSource: creds.source, checkedAt: Date.now() };
   auctionCache = { ts: Date.now(), data };
   return data;
