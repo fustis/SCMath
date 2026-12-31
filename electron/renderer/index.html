@@ -559,6 +559,8 @@ function renderAuction(res) {
     const recLive = liveRec != null;
     const recNet = recPrice != null ? netAfterFee(recPrice) : null;
     const profit = recNet != null && buy > 0 ? recNet - buy : null;
+    const confProfit = confNet != null && buy > 0 ? confNet - buy : null;
+    const marketProfit = liveRec != null && buy > 0 ? netAfterFee(liveRec) - buy : null;
     let profitNote = recLive ? 'по рекоменд. цене рынка' : (recPrice != null && buy > 0 ? 'по твоей цене аукциона' : '');
     const pCls = profit == null ? 'neutral' : (profit >= 0 ? 'pos' : 'neg');
     const thumb = g.icon ? `<img src="${g.icon}" alt="">` : esc((g.name || '?').slice(0, 1));
@@ -573,34 +575,42 @@ function renderAuction(res) {
     html += `<div class="aucProfit ${pCls}">${profit != null ? (profit >= 0 ? '+' : '') + fmtN(profit) + ' ₽/шт' : '—'}<small>${profitNote}</small></div></div>`;
 
     let note = '';
-    if (!g.id) note = 'ID предмета нет в официальной базе — live-цены аукциона недоступны, показаны значения из настроек.';
+    if (!g.id) note = 'ID предмета нет в официальной базе — live-цена аукциона сейчас недоступна; твоя цена продажи берётся из настроек.';
     else if (g.marketError) note = 'Ошибка данных аукциона: ' + g.marketError;
-    else if (m && liveMin == null && med == null) note = 'На аукционе сейчас нет лотов и продаж — показана цена из настроек.';
+    else if (m && liveMin == null && med == null) note = 'На аукционе сейчас нет лотов и продаж — live-цена недоступна; твоя цена продажи берётся из настроек.';
 
     html += '<div class="aucGrid">';
-    // 1. Минимальная цена на аукционе
+    // 1. Текущая минимальная цена на аукционе (только live)
     if (liveMin != null) {
-      html += `<div class="aucCell"><span>Мин. цена на аукционе</span><b>${fmtN(liveMin)} ₽/шт</b><small>${m.minLotTotal ? 'лот: ' + m.minLotAmount + ' шт за ' + fmtN(m.minLotTotal) + ' ₽ · ' : ''}${m.lotsCount ? fmtN(m.lotsCount) + ' лотов' : 'лотов нет'}</small></div>`;
-    } else if (auc > 0) {
-      html += `<div class="aucCell"><span>Мин. цена на аукционе</span><b>${fmtN(auc)} ₽/шт</b><small>по твоим настройкам · live-данных нет</small></div>`;
+      html += `<div class="aucCell"><span>Мин. цена на аукционе сейчас</span><b>${fmtN(liveMin)} ₽/шт</b><small>${m.minLotTotal ? 'лот: ' + m.minLotAmount + ' шт за ' + fmtN(m.minLotTotal) + ' ₽ · ' : ''}${m.lotsCount ? fmtN(m.lotsCount) + ' лотов' : 'лотов нет'}</small></div>`;
     } else {
-      html += '<div class="aucCell"><span>Мин. цена на аукционе</span><b>—</b><small>нет данных</small></div>';
+      const why = !g.id ? 'ID предмета не опубликован EXBO' : 'сейчас лотов нет';
+      html += `<div class="aucCell"><span>Мин. цена на аукционе сейчас</span><b>нет данных</b><small>${why}</small></div>`;
     }
     // 2. Медиана продаж
     if (med != null) {
-      html += `<div class="aucCell"><span>Медиана продаж</span><b>${fmtN(med)} ₽/шт</b><small>${medLabel} · 2ч: ${fmtN(m.qty2h)} шт · 24ч: ${fmtN(m.qty24h)} шт</small></div>`;
+      html += `<div class="aucCell"><span>Медиана продаж сейчас</span><b>${fmtN(med)} ₽/шт</b><small>${medLabel} · 2ч: ${fmtN(m.qty2h)} шт · 24ч: ${fmtN(m.qty24h)} шт</small></div>`;
     } else {
-      html += '<div class="aucCell"><span>Медиана продаж</span><b>—</b><small>live-данных нет</small></div>';
+      html += '<div class="aucCell"><span>Медиана продаж сейчас</span><b>—</b><small>live-данных нет</small></div>';
     }
-    // 3. Рекомендуемая цена
-    if (recPrice != null) {
-      html += `<div class="aucCell"><span>Рекоменд. выставить</span><b>${fmtN(recPrice)} ₽/шт</b><small>${recLive ? 'по рынку' : 'по настройкам'} · на руки ${fmtN(recNet)} ₽/шт</small></div>`;
+    // 3. Твоя цена продажи (из настроек)
+    if (auc > 0) {
+      let cmp = '';
+      if (liveMin != null) {
+        const diff = auc - liveMin;
+        if (diff < 0) cmp = ' · ниже мин. на ' + fmtN(-diff) + ' ₽';
+        else if (diff > 0) cmp = ' · выше мин. на ' + fmtN(diff) + ' ₽';
+        else cmp = ' · = мин.';
+      }
+      html += `<div class="aucCell"><span>Твоя цена продажи</span><b>${fmtN(auc)} ₽/шт</b><small>на руки ${fmtN(confNet)} ₽/шт${cmp}</small></div>`;
     } else {
-      html += '<div class="aucCell"><span>Рекоменд. выставить</span><b>—</b><small>нет данных</small></div>';
+      html += '<div class="aucCell"><span>Твоя цена продажи</span><b>—</b><small>не задана в настройках</small></div>';
     }
     // 4. Прибыль
-    const profitColor = profit == null ? 'var(--muted)' : (profit >= 0 ? 'var(--green)' : 'var(--red)');
-    html += `<div class="aucCell"><span>Прибыль</span><b style="color:${profitColor}">${profit != null ? (profit >= 0 ? '+' : '') + fmtN(profit) + ' ₽/шт' : '—'}</b><small>${buy > 0 ? 'скуп ' + fmtN(buy) + ' ₽/шт' : 'скуп не задан'}</small></div>`;
+    const pColor = confProfit == null ? 'var(--muted)' : (confProfit >= 0 ? 'var(--green)' : 'var(--red)');
+    let pSmall = buy > 0 ? 'скуп ' + fmtN(buy) + ' ₽/шт' : 'скуп не задан';
+    if (marketProfit != null) pSmall += ' · по рынку ' + (marketProfit >= 0 ? '+' : '') + fmtN(marketProfit) + ' ₽/шт';
+    html += `<div class="aucCell"><span>Прибыль по твоей цене</span><b style="color:${pColor}">${confProfit != null ? (confProfit >= 0 ? '+' : '') + fmtN(confProfit) + ' ₽/шт' : '—'}</b><small>${pSmall}</small></div>`;
     html += '</div>';
     if (note) html += `<div class="aucNote">${esc(note)}</div>`;
     html += '</div>';
