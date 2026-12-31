@@ -130,7 +130,7 @@ function createWindow() {
         } catch (e) { console.error('shot error', e); }
         quitting = true;
         app.quit();
-      }, 3500);
+      }, Number(process.env.SCMATH_SHOT_MS || 3500));
     }
   });
   win.on('close', (e) => {
