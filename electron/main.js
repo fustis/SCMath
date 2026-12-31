@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 app.setName('SCMath');
 const isDev = !app.isPackaged;
@@ -127,6 +127,150 @@ function savePriceList(items) {
     fs.writeFileSync(path.join(dataDir, 'auction_prices.json'), JSON.stringify({ items: sell }, null, 2));
     return { ok: true, items: getPriceList() };
   } catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
+}
+
+// ---- STALZONE gift auction analyzer ----
+const STALZONE_API = 'https://eapi.stalzone.com';
+const STALZONE_TOKEN_URL = 'https://exbo.net/oauth/token';
+const STALZONE_UA = 'SCMath/' + app.getVersion() + ' (STALZONE auction analyzer; local)';
+const GIFT_IDS = { 'Огромный подарок': 'j0gv7', 'Большой подарок': '465r' };
+let stTokenCache = { token: '', expiresAt: 0, key: '' };
+let analyzerCredsCache = undefined;
+let auctionCache = { ts: 0, data: null };
+
+function readSecretFile(fileName) {
+  try { return decryptToken(fs.readFileSync(path.join(userData, fileName), 'utf8')).trim(); } catch (e) { return ''; }
+}
+function writeSecretFile(fileName, value) {
+  const clean = String(value || '').trim();
+  if (!clean) return false;
+  const fp = path.join(userData, fileName);
+  fs.writeFileSync(fp, encryptToken(clean), { mode: 0o600 });
+  try { fs.chmodSync(fp, 0o600); } catch (e) {}
+  return true;
+}
+function getStalzoneCreds() {
+  const id = readSecretFile('st-id.enc'), secret = readSecretFile('st-secret.enc');
+  if (id && secret) return { clientId: id, clientSecret: secret, source: 'app' };
+  if (process.platform === 'linux') {
+    if (analyzerCredsCache !== undefined) return analyzerCredsCache;
+    try {
+      const p = path.join(os.homedir(), '.local', 'share', 'FustyMarketAnalyzer', 'client.cred');
+      if (fs.existsSync(p)) {
+        const out = execFileSync('/usr/bin/systemd-creds', ['--user', '--no-ask-password', '--name=fusty-market-exbo', '--refuse-null', 'decrypt', '-', '-'], { input: fs.readFileSync(p), timeout: 8000 });
+        const c = JSON.parse(out.toString('utf8'));
+        if (c && c.ClientID && c.Secret) { analyzerCredsCache = { clientId: String(c.ClientID), clientSecret: String(c.Secret), source: 'analyzer' }; return analyzerCredsCache; }
+      }
+    } catch (e) { /* ignore */ }
+    analyzerCredsCache = null;
+  }
+  return null;
+}
+async function stalzoneToken(creds) {
+  const key = crypto.createHash('sha256').update(creds.clientId + ':' + creds.clientSecret).digest('hex');
+  if (stTokenCache.token && stTokenCache.key === key && stTokenCache.expiresAt > Date.now() + 60000) return stTokenCache.token;
+  const form = new URLSearchParams({ client_id: creds.clientId, client_secret: creds.clientSecret, scope: '', grant_type: 'client_credentials' });
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 35000);
+  let res;
+  try { res = await fetch(STALZONE_TOKEN_URL, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'User-Agent': STALZONE_UA }, body: form.toString(), signal: ctrl.signal }); }
+  finally { clearTimeout(t); }
+  if (!res.ok) throw new Error('Вход EXBO не удался (HTTP ' + res.status + '). Проверь ключи STALZONE API.');
+  const j = await res.json();
+  if (!j.access_token) throw new Error('Неожиданный ответ EXBO при авторизации');
+  stTokenCache = { token: j.access_token, key, expiresAt: Date.now() + (Number(j.expires_in) || 3600) * 1000 };
+  return stTokenCache.token;
+}
+async function stalzoneGet(pathQuery, token) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 50000);
+  let res;
+  try {
+    res = await fetch(STALZONE_API + pathQuery, { headers: { Authorization: 'Bearer ' + token, Accept: 'application/json', 'User-Agent': STALZONE_UA }, signal: ctrl.signal });
+  } finally { clearTimeout(t); }
+  if (res.status === 429) throw new Error('Аукцион EXBO: превышен лимит запросов (429), попробуй позже');
+  if (!res.ok) throw new Error('Аукцион EXBO вернул HTTP ' + res.status);
+  return res.json();
+}
+function weightedMedianUnits(pairs) {
+  const valid = pairs.filter(x => x.unit > 0 && x.amount > 0);
+  if (!valid.length) return null;
+  valid.sort((a, b) => a.unit - b.unit);
+  let total = 0; for (const x of valid) total += x.amount;
+  const half = total / 2;
+  let acc = 0;
+  for (const x of valid) { acc += x.amount; if (acc >= half) return x.unit; }
+  return valid[valid.length - 1].unit;
+}
+async function fetchGiftMarket(id, token) {
+  const [lotsResp, histResp] = await Promise.all([
+    stalzoneGet('/RU/auction/' + id + '/lots?limit=200&offset=0&additional=true&sort=buyout_price&order=asc', token),
+    stalzoneGet('/RU/auction/' + id + '/history?limit=200&offset=0&additional=true', token),
+  ]);
+  const lotsRaw = Array.isArray(lotsResp.lots) ? lotsResp.lots : [];
+  const lotUnits = lotsRaw.filter(l => l.amount > 0 && l.buyoutPrice > 0).map(l => ({ unit: l.buyoutPrice / l.amount, amount: l.amount, total: l.buyoutPrice }));
+  let minLot = null;
+  for (const l of lotUnits) if (!minLot || l.unit < minLot.unit) minLot = l;
+  const salesRaw = Array.isArray(histResp.prices) ? histResp.prices : [];
+  const now = Date.now();
+  const sales = salesRaw.filter(x => x.amount > 0 && x.price > 0).map(x => ({ unit: x.price / x.amount, amount: x.amount, time: Date.parse(x.time) || 0 })).filter(x => x.time <= now + 10 * 60000);
+  const s2h = sales.filter(x => x.time >= now - 2 * 3600 * 1000);
+  const s24h = sales.filter(x => x.time >= now - 24 * 3600 * 1000);
+  const medAll = weightedMedianUnits(sales);
+  const med2h = weightedMedianUnits(s2h);
+  const med24h = weightedMedianUnits(s24h);
+  const qty2h = s2h.reduce((a, x) => a + x.amount, 0);
+  const qty24h = s24h.reduce((a, x) => a + x.amount, 0);
+  const minAsk = minLot ? minLot.unit : null;
+  const medRef = med24h != null ? med24h : (med2h != null ? med2h : medAll);
+  let recommended = null;
+  if (minAsk != null && medRef != null) recommended = Math.max(1, Math.min(Math.floor(minAsk) - 1, Math.round(medRef)));
+  else if (minAsk != null) recommended = Math.max(1, Math.floor(minAsk) - 1);
+  else if (medRef != null) recommended = Math.max(1, Math.round(medRef));
+  return {
+    lotsCount: Number(lotsResp.total) || lotUnits.length,
+    minAsk: minAsk != null ? Math.round(minAsk) : null,
+    minLotAmount: minLot ? minLot.amount : null,
+    minLotTotal: minLot ? minLot.total : null,
+    medianAll: medAll != null ? Math.round(medAll) : null,
+    median2h: med2h != null ? Math.round(med2h) : null,
+    median24h: med24h != null ? Math.round(med24h) : null,
+    qty2h, qty24h,
+    recentRows: sales.length,
+    recommended,
+    checkedAt: now,
+  };
+}
+async function getGiftAuction(force) {
+  if (!force && auctionCache.data && Date.now() - auctionCache.ts < 60000) return auctionCache.data;
+  const prices = getPriceList();
+  const icons = buildIconIndex();
+  const giftsBase = prices.map(g => ({ name: g.name, icon: g.icon || iconForName(g.name, icons), buyPrice: g.buy || null, auctionPrice: g.sell || null }));
+  const creds = getStalzoneCreds();
+  if (!creds) {
+    const data = { ok: false, needKeys: true, error: 'Нужны ключи STALZONE API', gifts: giftsBase, credsSource: null };
+    auctionCache = { ts: Date.now(), data };
+    return data;
+  }
+  let token;
+  try { token = await stalzoneToken(creds); }
+  catch (e) {
+    const data = { ok: false, error: e && e.message ? e.message : String(e), gifts: giftsBase, credsSource: creds.source };
+    return data;
+  }
+  const gifts = [];
+  for (const g of giftsBase) {
+    const id = GIFT_IDS[g.name] || null;
+    const out = { ...g, id };
+    if (id) {
+      try { out.market = await fetchGiftMarket(id, token); }
+      catch (e) { out.marketError = e && e.message ? e.message : String(e); }
+    }
+    gifts.push(out);
+  }
+  const data = { ok: true, gifts, credsSource: creds.source, checkedAt: Date.now() };
+  auctionCache = { ts: Date.now(), data };
+  return data;
 }
 
 function seedData() {
@@ -267,7 +411,7 @@ function logLine(line) {
   }
   send('log', clean);
 }
-function pushStatus() { send('status', { ...status, version: app.getVersion(), tokenSet: !!readToken(), opencodeSet: !!readOpencodeKey() }); }
+function pushStatus() { send('status', { ...status, version: app.getVersion(), tokenSet: !!readToken(), opencodeSet: !!readOpencodeKey(), stalzoneSource: (getStalzoneCreds() || {}).source || null }); }
 
 function startBot() {
   if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
@@ -332,6 +476,17 @@ function createWindow() {
           console.log('secrets test:', out);
         } catch (e) { console.error('secrets test error', e); }
       }, 2600);
+    }
+    if (process.env.SCMATH_AUCTION_TEST) {
+      setTimeout(async () => {
+        try {
+          const r = await getGiftAuction(true);
+          console.log('auction test:', JSON.stringify({ ok: r.ok, err: r.error, source: r.credsSource, gifts: (r.gifts || []).map(g => ({ name: g.name, id: g.id, m: g.market, e: g.marketError })) }));
+        } catch (e) { console.error('auction test error', e); }
+      }, 1500);
+    }
+    if (process.env.SCMATH_OPEN_AUCTION) {
+      setTimeout(() => { if (win && !win.isDestroyed()) win.webContents.send('open-auction'); }, 1200);
     }
     if (process.env.SCMATH_OPEN_PRICES) {
       setTimeout(() => { if (win && !win.isDestroyed()) win.webContents.send('open-prices'); }, 1200);
@@ -425,7 +580,7 @@ function setupUpdater() {
   }
 }
 
-ipcMain.handle('get-state', () => ({ ...status, version: app.getVersion(), tokenSet: !!readToken(), opencodeSet: !!readOpencodeKey(), logs, packaged: app.isPackaged, dataDir }));
+ipcMain.handle('get-state', () => ({ ...status, version: app.getVersion(), tokenSet: !!readToken(), opencodeSet: !!readOpencodeKey(), stalzoneSource: (getStalzoneCreds() || {}).source || null, logs, packaged: app.isPackaged, dataDir }));
 ipcMain.handle('save-token', (_e, token) => {
   const t = String(token || '').trim();
   if (!t) return { ok: false, error: 'Пустой токен' };
@@ -457,6 +612,17 @@ ipcMain.handle('save-opencode-key', (_e, key) => {
   if (!k) return { ok: false, error: 'Пустой ключ' };
   try { writeOpencodeKey(k); pushStatus(); return { ok: true }; }
   catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
+});
+
+ipcMain.handle('gift-auction', (_e, force) => getGiftAuction(!!force));
+ipcMain.handle('save-stalzone-keys', (_e, id, secret) => {
+  const a = String(id || '').trim(), b = String(secret || '').trim();
+  if (!a || !b) return { ok: false, error: 'Укажи Client ID и Client Secret' };
+  try {
+    writeSecretFile('st-id.enc', a); writeSecretFile('st-secret.enc', b);
+    analyzerCredsCache = undefined; stTokenCache = { token: '', expiresAt: 0, key: '' }; auctionCache = { ts: 0, data: null };
+    return { ok: true, source: 'app' };
+  } catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
 });
 
 ipcMain.handle('pick-image', async () => {
