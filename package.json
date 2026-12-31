@@ -48,9 +48,7 @@
       ],
       "category": "Utility",
       "icon": "electron/build/icon.png",
-      "artifactName": "SCMath-${version}-${arch}.${ext}",
-      "executableName": "scmath",
-      "desktopName": "scmath.desktop"
+      "artifactName": "SCMath-${version}-${arch}.${ext}"
     },
     "win": {
       "target": [
