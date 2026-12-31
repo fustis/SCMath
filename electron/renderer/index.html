@@ -160,7 +160,7 @@
 
       <div id="tokenCard" class="card tokenBox">
         <h3>Токен бота</h3>
-        <div class="hint" style="margin-bottom:8px">Вставь токен из Developer Portal → вкладка «Бот» → «Сбросить токен». Он хранится только на этом компьютере.</div>
+        <div class="hint" style="margin-bottom:8px">Вставь токен из Developer Portal → вкладка «Бот» → «Сбросить токен» (не публичный ключ!). Он хранится только на этом компьютере.</div>
         <input id="tokenInput" type="password" placeholder="MTU…" autocomplete="off">
         <div class="row" style="margin-top:10px"><button id="btnSaveToken" class="primary">Сохранить и запустить</button></div>
         <div id="tokenMsg" class="hint" style="margin-top:8px"></div>
@@ -265,17 +265,19 @@ function renderStatus(st) {
   appState = { ...appState, ...st };
   const tokenSet = !!appState.tokenSet;
   $('ver').textContent = 'v' + (appState.version || '');
-  $('tokenCard').classList.toggle('show', !tokenSet);
-  $('dotBot').className = 'dot ' + (appState.online ? 'ok' : (tokenSet ? 'bad' : ''));
-  $('valBot').textContent = appState.online ? (appState.username || 'онлайн') : (tokenSet ? 'оффлайн' : 'нет токена');
+  $('tokenCard').classList.toggle('show', !tokenSet || !!appState.invalidToken);
+  $('dotBot').className = 'dot ' + (appState.online ? 'ok' : ((tokenSet || appState.invalidToken) ? 'bad' : ''));
+  $('valBot').textContent = appState.online ? (appState.username || 'онлайн') : (appState.invalidToken ? 'неверный токен' : (tokenSet ? 'оффлайн' : 'нет токена'));
   $('dotOcr').className = 'dot ' + (appState.ocr ? 'ok' : '');
   $('valOcr').textContent = appState.ocr ? 'готово' : (appState.online ? 'загрузка…' : '—');
   const pill = $('mainPill');
   if (appState.online && appState.ocr) { pill.textContent = 'Работает'; pill.className = 'pill ok'; }
   else if (appState.online) { pill.textContent = 'Подключён'; pill.className = 'pill warn'; }
+  else if (appState.invalidToken) { pill.textContent = 'Неверный токен'; pill.className = 'pill bad'; }
   else if (!tokenSet) { pill.textContent = 'Нужен токен'; pill.className = 'pill warn'; }
   else { pill.textContent = 'Запуск…'; pill.className = 'pill'; }
-  if (appState.error && tokenSet && !appState.online) $('tokenMsg').textContent = appState.error;
+  if (appState.invalidToken) { $('tokenMsg').textContent = appState.error || 'Токен не подошёл — вставьте новый.'; $('tokenInput').placeholder = 'Вставьте новый токен из Developer Portal → Бот → Сбросить токен'; }
+  else if (appState.error && tokenSet && !appState.online) $('tokenMsg').textContent = appState.error;
   const ocInput = $('openCodeInput'), ocMsg = $('openCodeMsg');
   if (appState.opencodeSet) { ocInput.placeholder = 'Ключ сохранён (зашифрован)'; if (!ocMsg.textContent) ocMsg.textContent = 'Ключ сохранён в зашифрованном виде.'; }
   else { ocInput.placeholder = 'sk-…'; }

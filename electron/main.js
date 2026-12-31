@@ -12,7 +12,7 @@ const userData = app.getPath('userData');
 const dataDir = path.join(userData, 'data');
 const tokenPath = path.join(userData, 'token');
 let win = null, tray = null, botProc = null, quitting = false, restartTimer = null;
-let status = { online: false, username: '', ocr: false, restartedAt: 0, error: '' };
+let status = { online: false, username: '', ocr: false, restartedAt: 0, error: '', invalidToken: false };
 let logs = [];
 let pendingUpdate = null;
 
@@ -405,8 +405,13 @@ function logLine(line) {
     pushStatus();
   } else if (/OCR готов/.test(clean)) {
     status.ocr = true; pushStatus();
-  } else if (/Ошибка входа|Invalid token|An invalid token/.test(clean)) {
-    status.online = false; status.error = 'Токен не подошёл'; pushStatus();
+  } else if (/An invalid token was provided|Invalid token/i.test(clean)) {
+    if (!status.invalidToken) {
+      status.invalidToken = true;
+      status.online = false; status.ocr = false;
+      status.error = 'Токен не подошёл. Вставьте новый токен из Developer Portal → вкладка «Бот» → «Сбросить токен».';
+      pushStatus();
+    }
   }
   send('log', clean);
 }
@@ -449,9 +454,13 @@ function startBot() {
     botProc = null;
     status.online = false; status.ocr = false;
     if (!quitting) {
-      status.error = `Бот остановился (код ${code === null ? signal : code}), перезапуск…`;
-      pushStatus();
-      restartTimer = setTimeout(() => startBot(), 4000);
+      if (status.invalidToken) {
+        pushStatus();
+      } else {
+        status.error = `Бот остановился (код ${code === null ? signal : code}), перезапуск…`;
+        pushStatus();
+        restartTimer = setTimeout(() => startBot(), 4000);
+      }
     }
   });
 }
@@ -584,6 +593,7 @@ ipcMain.handle('save-token', (_e, token) => {
   const t = String(token || '').trim();
   if (!t) return { ok: false, error: 'Пустой токен' };
   writeToken(t);
+  status.invalidToken = false; status.error = '';
   startBot();
   return { ok: true };
 });
