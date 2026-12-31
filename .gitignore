@@ -1,0 +1,9 @@
+node_modules/
+dist/
+samples/
+.token
+data/state.json
+electron-resources/node/node
+electron-resources/node/node.exe
+*.log
+.DS_Store

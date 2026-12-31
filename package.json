@@ -1,0 +1,85 @@
+{
+  "name": "scmath",
+  "version": "1.0.0",
+  "description": "SCMath — Discord-бот расчёта стоимости подарков STALZONE по скриншотам",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "bot": "node bot.js",
+    "scan": "node lib/scan.js",
+    "dist": "electron-builder",
+    "dist:linux": "electron-builder --linux AppImage",
+    "dist:win": "electron-builder --win nsis",
+    "prepare-node": "node tools/prepare-node.mjs"
+  },
+  "keywords": [],
+  "type": "commonjs",
+  "dependencies": {
+    "discord.js": "^14.29.0",
+    "sharp": "^0.35.6",
+    "tesseract.js": "^7.0.0",
+    "electron-updater": "^6.6.2"
+  },
+  "author": "fustis",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.8.3",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.fustis.scmath",
+    "productName": "SCMath",
+    "asar": false,
+    "files": [
+      "bot.js",
+      "lib/**/*",
+      "electron/**/*",
+      "data/**/*",
+      "!data/state.json",
+      "!electron/renderer/*.map"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "electron/build"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Utility",
+      "icon": "electron/build/icon.png",
+      "artifactName": "SCMath-${version}-${arch}.${ext}",
+      "executableName": "scmath",
+      "desktopName": "scmath.desktop"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "electron/build/icon.ico",
+      "artifactName": "SCMath-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "fustis",
+        "repo": "SCMath"
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "electron-resources/node",
+        "to": "node",
+        "filter": [
+          "node",
+          "node.exe"
+        ]
+      }
+    ]
+  }
+}

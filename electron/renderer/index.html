@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SCMath</title>
+<style>
+  :root {
+    --bg: #121318; --panel: #1b1d24; --panel2: #22252e; --line: #2e323d;
+    --text: #e9ebf1; --muted: #8b93a7; --gold: #f2c14e; --gold2: #d99a2b;
+    --green: #3ecf8e; --red: #ff6b6b; --blue: #64b5f6;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, Arial, sans-serif; font-size: 14px; }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+  header { display: flex; align-items: center; gap: 14px; padding: 16px 20px;
+    background: linear-gradient(135deg, #1b1d24 0%, #191b21 60%, #221f18 100%); border-bottom: 1px solid var(--line); }
+  .logo { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
+    background: linear-gradient(145deg, #f2c14e, #c9861c); color: #1a1408; font-weight: 800; font-size: 20px;
+    box-shadow: 0 4px 16px rgba(242,193,78,.25); }
+  .title { font-size: 18px; font-weight: 700; letter-spacing: .3px; }
+  .subtitle { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .spacer { flex: 1; }
+  .pill { padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    border: 1px solid var(--line); background: var(--panel2); color: var(--muted); }
+  .pill.ok { color: #0e2117; background: var(--green); border-color: transparent; }
+  .pill.warn { color: #2a1c05; background: var(--gold); border-color: transparent; }
+  .pill.bad { color: #2b0b0b; background: var(--red); border-color: transparent; }
+  main { flex: 1; display: grid; grid-template-columns: 320px 1fr; gap: 14px; padding: 14px 20px 16px; min-height: 0; }
+  .col { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .card h3 { margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); font-weight: 700; }
+  .stat { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
+  .stat + .stat { border-top: 1px dashed var(--line); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.ok { background: var(--green); box-shadow: 0 0 10px rgba(62,207,142,.6); }
+  .dot.bad { background: var(--red); }
+  .stat .label { color: var(--muted); flex: 1; }
+  .stat .val { font-weight: 600; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hint { color: var(--muted); font-size: 12px; line-height: 1.5; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { appearance: none; border: 1px solid var(--line); background: var(--panel2); color: var(--text);
+    padding: 9px 14px; border-radius: 10px; font-weight: 600; font-size: 13px; cursor: pointer; transition: .15s; }
+  button:hover { border-color: var(--gold); color: var(--gold); }
+  button.primary { background: linear-gradient(145deg, #f2c14e, #d99a2b); color: #1a1408; border-color: transparent; }
+  button.primary:hover { filter: brightness(1.06); color: #1a1408; }
+  button.ghost { background: transparent; }
+  button:disabled { opacity: .5; cursor: default; }
+  input[type=text], input[type=password] { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+    background: #14161b; color: var(--text); font-family: ui-monospace, monospace; font-size: 12px; outline: none; }
+  input:focus { border-color: var(--gold); }
+  .tokenBox { display: none; }
+  .tokenBox.show { display: block; }
+  .logCard { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .logHead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .logHead h3 { margin: 0; }
+  #log { flex: 1; overflow: auto; background: #0e0f13; border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 12px; font-family: ui-monospace, "JetBrains Mono", Consolas, monospace; font-size: 11.5px; line-height: 1.55;
+    white-space: pre-wrap; word-break: break-word; color: #c5cad6; }
+  #log .err { color: #ff9c9c; }
+  #log .ok { color: #98e6c0; }
+  #updateBar { display: none; align-items: center; gap: 12px; padding: 10px 16px; margin: 0 20px;
+    border-radius: 12px; border: 1px solid rgba(242,193,78,.5); background: rgba(242,193,78,.1); }
+  #updateBar.show { display: flex; }
+  #updateText { flex: 1; font-size: 13px; }
+  .cmd { font-family: ui-monospace, monospace; background: #14161b; border: 1px solid var(--line);
+    border-radius: 6px; padding: 1px 6px; font-size: 11.5px; color: #d7dbe5; }
+  ::-webkit-scrollbar { width: 9px; height: 9px; }
+  ::-webkit-scrollbar-thumb { background: #2f3440; border-radius: 8px; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="logo">S</div>
+    <div>
+      <div class="title">SCMath</div>
+      <div class="subtitle">Discord-бот расчёта подарков STALZONE <span id="ver"></span></div>
+    </div>
+    <div class="spacer"></div>
+    <span id="updatePill" class="pill" style="display:none"></span>
+    <span id="mainPill" class="pill">Запуск…</span>
+  </header>
+
+  <div id="updateBar">
+    <div id="updateText"></div>
+    <button id="btnUpdateAction" class="primary"></button>
+    <button id="btnUpdateLater" class="ghost">Позже</button>
+  </div>
+
+  <main>
+    <div class="col">
+      <div class="card">
+        <h3>Состояние</h3>
+        <div class="stat"><span id="dotBot" class="dot"></span><span class="label">Бот Discord</span><span id="valBot" class="val">—</span></div>
+        <div class="stat"><span id="dotOcr" class="dot"></span><span class="label">Распознавание (OCR)</span><span id="valOcr" class="val">—</span></div>
+        <div class="stat"><span class="dot ok"></span><span class="label">Канал</span><span class="val">#mathe</span></div>
+      </div>
+
+      <div id="tokenCard" class="card tokenBox">
+        <h3>Токен бота</h3>
+        <div class="hint" style="margin-bottom:8px">Вставь токен из Developer Portal → вкладка «Бот» → «Сбросить токен». Он хранится только на этом компьютере.</div>
+        <input id="tokenInput" type="password" placeholder="MTU…" autocomplete="off">
+        <div class="row" style="margin-top:10px"><button id="btnSaveToken" class="primary">Сохранить и запустить</button></div>
+        <div id="tokenMsg" class="hint" style="margin-top:8px"></div>
+      </div>
+
+      <div class="card">
+        <h3>Управление</h3>
+        <div class="row">
+          <button id="btnRestart">Перезапустить бота</button>
+          <button id="btnCheckUpdate">Проверить обновления</button>
+          <button id="btnData" class="ghost">Папка данных</button>
+          <button id="btnRepo" class="ghost">GitHub</button>
+        </div>
+        <div class="hint" style="margin-top:10px">
+          В #mathe: <span class="cmd">@SCMath</span> скриншот подарков или трейд-окна.
+          Команды: <span class="cmd">цена Название 5000</span>, <span class="cmd">запомни 1 Название</span>.
+        </div>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="card logCard">
+        <div class="logHead"><h3>Журнал</h3><div class="spacer"></div><button id="btnClearLog" class="ghost" style="padding:4px 10px;font-size:11px">Очистить</button></div>
+        <div id="log"></div>
+      </div>
+    </div>
+  </main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let appState = {};
+let updateState = { status: 'idle' };
+let logs = [];
+
+function renderStatus(st) {
+  appState = { ...appState, ...st };
+  const tokenSet = !!appState.tokenSet;
+  $('ver').textContent = 'v' + (appState.version || '');
+  $('tokenCard').classList.toggle('show', !tokenSet);
+  $('dotBot').className = 'dot ' + (appState.online ? 'ok' : (tokenSet ? 'bad' : ''));
+  $('valBot').textContent = appState.online ? (appState.username || 'онлайн') : (tokenSet ? 'оффлайн' : 'нет токена');
+  $('dotOcr').className = 'dot ' + (appState.ocr ? 'ok' : '');
+  $('valOcr').textContent = appState.ocr ? 'готово' : (appState.online ? 'загрузка…' : '—');
+  const pill = $('mainPill');
+  if (appState.online && appState.ocr) { pill.textContent = 'Работает'; pill.className = 'pill ok'; }
+  else if (appState.online) { pill.textContent = 'Подключён'; pill.className = 'pill warn'; }
+  else if (!tokenSet) { pill.textContent = 'Нужен токен'; pill.className = 'pill warn'; }
+  else { pill.textContent = 'Запуск…'; pill.className = 'pill'; }
+  if (appState.error && tokenSet && !appState.online) $('tokenMsg').textContent = appState.error;
+}
+
+function appendLog(line, cls) {
+  const el = $('log');
+  const div = document.createElement('div');
+  div.textContent = line;
+  if (cls) div.className = cls;
+  else if (/ошибка|error|Ошибка|FAIL/i.test(line)) div.className = 'err';
+  else if (/готов/i.test(line)) div.className = 'ok';
+  el.appendChild(div);
+  while (el.children.length > 600) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+
+function renderUpdate(st) {
+  updateState = st;
+  const bar = $('updateBar'), text = $('updateText'), act = $('btnUpdateAction'), later = $('btnUpdateLater');
+  const pill = $('updatePill');
+  pill.style.display = 'none';
+  if (st.status === 'available') {
+    bar.classList.add('show');
+    text.innerHTML = `Доступно обновление <b>v${st.version}</b>. Скачать и установить?`;
+    act.textContent = 'Скачать обновление'; act.disabled = false; later.style.display = '';
+  } else if (st.status === 'downloading') {
+    bar.classList.add('show');
+    text.innerHTML = `Загрузка обновления… <b>${st.percent || 0}%</b>`;
+    act.disabled = true; act.textContent = 'Загрузка…'; later.style.display = '';
+  } else if (st.status === 'downloaded') {
+    bar.classList.add('show');
+    text.innerHTML = `Обновление <b>v${st.version || ''}</b> загружено. Установить и перезапустить приложение?`;
+    act.textContent = 'Установить и перезапустить'; act.disabled = false; later.style.display = '';
+  } else if (st.status === 'none') {
+    bar.classList.add('show');
+    text.textContent = 'Установлена последняя версия.';
+    act.textContent = ''; act.disabled = true; later.style.display = 'none';
+    setTimeout(() => { if (updateState.status === 'none') bar.classList.remove('show'); }, 3500);
+  } else if (st.status === 'checking') {
+    bar.classList.add('show');
+    text.textContent = 'Проверяю обновления…';
+    act.textContent = ''; act.disabled = true; later.style.display = 'none';
+  } else if (st.status === 'error') {
+    bar.classList.add('show');
+    text.textContent = 'Не удалось проверить обновления: ' + (st.message || 'ошибка сети');
+    act.textContent = ''; act.disabled = true; later.style.display = '';
+    later.textContent = 'Закрыть';
+  } else if (st.status === 'dev') {
+    bar.classList.add('show');
+    text.textContent = 'В dev-режиме автообновление не используется — проверка работает только в установленном приложении.';
+    act.textContent = ''; act.disabled = true; later.style.display = '';
+    later.textContent = 'Закрыть';
+  }
+}
+
+$('btnUpdateAction').onclick = async () => {
+  if (updateState.status === 'available') { await window.scmath.downloadUpdate(); }
+  else if (updateState.status === 'downloaded') { await window.scmath.installUpdate(); }
+};
+$('btnUpdateLater').onclick = async () => { $('updateBar').classList.remove('show'); await window.scmath.dismissUpdate(); };
+$('btnRestart').onclick = () => window.scmath.restartBot();
+$('btnData').onclick = () => window.scmath.openData();
+$('btnRepo').onclick = () => window.scmath.openRepo();
+$('btnCheckUpdate').onclick = () => window.scmath.checkUpdate();
+$('btnClearLog').onclick = () => { $('log').innerHTML = ''; logs = []; };
+$('btnSaveToken').onclick = async () => {
+  const t = $('tokenInput').value.trim();
+  if (!t) { $('tokenMsg').textContent = 'Вставь токен.'; return; }
+  $('tokenMsg').textContent = 'Сохраняю…';
+  const r = await window.scmath.saveToken(t);
+  if (r && r.ok) { $('tokenMsg').textContent = 'Сохранено, запускаю бота…'; $('tokenInput').value = ''; }
+  else $('tokenMsg').textContent = (r && r.error) || 'Ошибка';
+};
+
+window.scmath.onStatus(renderStatus);
+window.scmath.onUpdate(renderUpdate);
+window.scmath.onLog((line) => appendLog(line));
+window.scmath.getState().then((st) => {
+  logs = st.logs || [];
+  for (const l of logs) appendLog(l);
+  renderStatus(st);
+});
+</script>
+</body>
+</html>

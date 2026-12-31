@@ -1,0 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const dir = path.join(root, 'electron-resources', 'node');
+fs.mkdirSync(dir, { recursive: true });
+const name = process.platform === 'win32' ? 'node.exe' : 'node';
+const dst = path.join(dir, name);
+fs.copyFileSync(process.execPath, dst);
+if (process.platform !== 'win32') fs.chmodSync(dst, 0o755);
+console.log('Bundled Node runtime:', process.version, '->', dst);
