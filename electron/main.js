@@ -2,6 +2,7 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const { spawn } = require('child_process');
 
 app.setName('SCMath');
@@ -13,6 +14,46 @@ let win = null, tray = null, botProc = null, quitting = false, restartTimer = nu
 let status = { online: false, username: '', ocr: false, restartedAt: 0, error: '' };
 let logs = [];
 let pendingUpdate = null;
+
+function nodeRuntime() {
+  const nodeName = process.platform === 'win32' ? 'node.exe' : 'node';
+  const bundledNode = path.join(process.resourcesPath || '', 'node', nodeName);
+  if (fs.existsSync(bundledNode)) return bundledNode;
+  if (process.env.SCMATH_NODE) return process.env.SCMATH_NODE;
+  if (process.platform === 'linux' && fs.existsSync('/usr/bin/node')) return '/usr/bin/node';
+  return nodeName;
+}
+function botEnv() {
+  const env = { ...process.env, SCMATH_DATA_DIR: dataDir, SCMATH_TOKEN_PATH: tokenPath, OCR_WORKERS: '3' };
+  delete env.ELECTRON_RUN_AS_NODE;
+  return env;
+}
+
+function runLocalScan(imagePath) {
+  return new Promise((resolve) => {
+    let done = false;
+    let out = '', err = '';
+    const proc = spawn(nodeRuntime(), [path.join(app.getAppPath(), 'lib', 'local-scan.js'), imagePath], { env: botEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    const timer = setTimeout(() => { try { proc.kill(); } catch (e) {} finish({ ok: false, error: 'Сканирование заняло слишком долго' }); }, 120000);
+    function finish(res) { if (done) return; done = true; clearTimeout(timer); resolve(res); }
+    proc.stdout.on('data', (d) => { out += d.toString(); });
+    proc.stderr.on('data', (d) => { err += d.toString(); });
+    proc.on('error', (e) => finish({ ok: false, error: e && e.message ? e.message : String(e) }));
+    proc.on('close', (code, signal) => {
+      const MARKER = '___SCMATH_JSON___';
+      const i = out.lastIndexOf(MARKER);
+      if (i >= 0) {
+        try {
+          const line = out.slice(i + MARKER.length).trim().split('\n')[0];
+          finish(JSON.parse(line));
+          return;
+        } catch (e) { /* fallthrough */ }
+      }
+      console.error('local scan failed', { code, signal, out: out.slice(-300), err: err.slice(-600) });
+      finish({ ok: false, error: 'Ошибка сканирования' + (err ? ': ' + err.trim().slice(-200) : '') });
+    });
+  });
+}
 
 function seedData() {
   const seed = path.join(app.getAppPath(), 'data');
@@ -81,14 +122,9 @@ function startBot() {
   }
   pushStatus();
   const botJs = path.join(app.getAppPath(), 'bot.js');
-  const nodeName = process.platform === 'win32' ? 'node.exe' : 'node';
-  const bundledNode = path.join(process.resourcesPath || '', 'node', nodeName);
-  let nodeBin = fs.existsSync(bundledNode) ? bundledNode : (process.env.SCMATH_NODE || (process.platform === 'linux' ? '/usr/bin/node' : 'node'));
-  if (!fs.existsSync(nodeBin) && !process.env.SCMATH_NODE && process.platform !== 'win32') nodeBin = 'node';
-  const env = { ...process.env, SCMATH_DATA_DIR: dataDir, SCMATH_TOKEN_PATH: tokenPath, OCR_WORKERS: '3' };
-  delete env.ELECTRON_RUN_AS_NODE;
+  const nodeBin = nodeRuntime();
   console.log('bot runtime:', nodeBin);
-  botProc = spawn(nodeBin, [botJs], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  botProc = spawn(nodeBin, [botJs], { env: botEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
   const pipe = (stream) => {
     let buf = '';
     stream.on('data', (d) => {
@@ -122,6 +158,14 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.once('ready-to-show', () => {
     win.show();
+    if (process.env.SCMATH_SCAN_TEST) {
+      setTimeout(async () => {
+        try {
+          const res = await runLocalScan(process.env.SCMATH_SCAN_TEST);
+          win.webContents.send('local-scan-result', res);
+        } catch (e) { console.error('scan test error', e); }
+      }, 1500);
+    }
     if (process.env.SCMATH_SHOT) {
       setTimeout(async () => {
         try {
@@ -206,6 +250,24 @@ ipcMain.handle('save-token', (_e, token) => {
 ipcMain.handle('restart-bot', () => { startBot(); return true; });
 ipcMain.handle('open-data', () => { shell.openPath(dataDir); return true; });
 ipcMain.handle('open-repo', () => { shell.openExternal('https://github.com/fustis/SCMath'); return true; });
+
+ipcMain.handle('scan-image', async (_e, data, filename) => {
+  try {
+    const buf = Buffer.from(data);
+    let ext = (path.extname(filename || '') || '.png').toLowerCase();
+    if (!['.png', '.jpg', '.jpeg', '.webp', '.bmp'].includes(ext)) ext = '.png';
+    const tmp = path.join(os.tmpdir(), 'scmath-scan-' + Date.now() + '-' + Math.random().toString(36).slice(2) + ext);
+    fs.writeFileSync(tmp, buf);
+    const res = await runLocalScan(tmp);
+    try { fs.unlinkSync(tmp); } catch (e) {}
+    return res;
+  } catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
+});
+ipcMain.handle('pick-image', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }] });
+  if (!r || r.canceled || !r.filePaths.length) return { cancelled: true };
+  return runLocalScan(r.filePaths[0]);
+});
 
 app.whenReady().then(() => {
   seedData();
