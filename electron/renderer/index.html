@@ -148,6 +148,16 @@
         <div id="tokenMsg" class="hint" style="margin-top:8px"></div>
       </div>
 
+      <div class="card" id="openCodeCard">
+        <h3>OpenCode API</h3>
+        <div class="hint" style="margin-bottom:8px">Ключ для ИИ-функций. Хранится зашифрованным на этом компьютере и после сохранения не показывается.</div>
+        <div class="row" style="flex-wrap:nowrap">
+          <input id="openCodeInput" type="password" placeholder="sk-…" autocomplete="off">
+          <button id="btnSaveOpenCode" class="primary" style="white-space:nowrap">Сохранить</button>
+        </div>
+        <div id="openCodeMsg" class="hint" style="margin-top:8px"></div>
+      </div>
+
       <div class="card">
         <h3>Управление</h3>
         <div class="row">
@@ -223,6 +233,9 @@ function renderStatus(st) {
   else if (!tokenSet) { pill.textContent = 'Нужен токен'; pill.className = 'pill warn'; }
   else { pill.textContent = 'Запуск…'; pill.className = 'pill'; }
   if (appState.error && tokenSet && !appState.online) $('tokenMsg').textContent = appState.error;
+  const ocInput = $('openCodeInput'), ocMsg = $('openCodeMsg');
+  if (appState.opencodeSet) { ocInput.placeholder = 'Ключ сохранён (зашифрован)'; if (!ocMsg.textContent) ocMsg.textContent = 'Ключ сохранён в зашифрованном виде.'; }
+  else { ocInput.placeholder = 'sk-…'; }
 }
 
 function appendLog(line, cls) {
@@ -391,6 +404,18 @@ window.addEventListener('paste', (e) => {
 });
 window.scmath.onLocalScan((res) => renderScanResult(res));
 
+
+
+$('btnSaveOpenCode').onclick = async () => {
+  const k = $('openCodeInput').value.trim();
+  if (!k) { $('openCodeMsg').textContent = 'Вставь ключ.'; return; }
+  $('openCodeMsg').textContent = 'Сохраняю…';
+  try {
+    const r = await window.scmath.saveOpencodeKey(k);
+    if (r && r.ok) { $('openCodeInput').value = ''; appState.opencodeSet = true; $('openCodeMsg').textContent = 'Ключ сохранён в зашифрованном виде.'; $('openCodeInput').placeholder = 'Ключ сохранён (зашифрован)'; }
+    else $('openCodeMsg').textContent = 'Ошибка: ' + ((r && r.error) || 'не удалось сохранить');
+  } catch (e) { $('openCodeMsg').textContent = 'Ошибка сохранения'; }
+};
 
 // ---- price settings modal ----
 let priceItems = [];

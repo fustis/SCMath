@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('scmath', {
   getState: () => ipcRenderer.invoke('get-state'),
   saveToken: (t) => ipcRenderer.invoke('save-token', t),
+  saveOpencodeKey: (k) => ipcRenderer.invoke('save-opencode-key', k),
   restartBot: () => ipcRenderer.invoke('restart-bot'),
   openData: () => ipcRenderer.invoke('open-data'),
   openRepo: () => ipcRenderer.invoke('open-repo'),

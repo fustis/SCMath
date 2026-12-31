@@ -1,5 +1,6 @@
 'use strict';
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, shell, dialog } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, shell, dialog, safeStorage } = require('electron');
+const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -155,11 +156,96 @@ function seedData() {
   for (const rel of ['default_prices.json', 'auction_prices.json', 'custom_items.json', 'custom_icons']) copyRec(rel, false);
 }
 
-function readToken() {
-  try { return fs.readFileSync(tokenPath, 'utf8').trim(); } catch (e) { return ''; }
+const TOKEN_FILE = path.join(userData, 'token.enc');
+const LEGACY_TOKEN_FILE = path.join(userData, 'token');
+
+function machineKey(salt) {
+  let id = '';
+  try { id = fs.readFileSync('/etc/machine-id', 'utf8').trim(); } catch (e) { id = os.hostname(); }
+  let user = '';
+  try { user = os.userInfo().username; } catch (e) { user = ''; }
+  return crypto.scryptSync(id + '|' + user + '|SCMath', salt, 32);
+}
+function encryptToken(token) {
+  try {
+    if (safeStorage && safeStorage.isEncryptionAvailable()) {
+      const buf = safeStorage.encryptString(token);
+      return JSON.stringify({ v: 1, mode: 'os', data: buf.toString('base64') });
+    }
+  } catch (e) { /* fallback */ }
+  const salt = crypto.randomBytes(16), iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', machineKey(salt), iv);
+  const enc = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return JSON.stringify({ v: 1, mode: 'aes', salt: salt.toString('base64'), iv: iv.toString('base64'), tag: tag.toString('base64'), data: enc.toString('base64') });
+}
+function decryptToken(blob) {
+  const o = JSON.parse(blob);
+  if (o.mode === 'os') {
+    if (!safeStorage || !safeStorage.isEncryptionAvailable()) throw new Error('safeStorage unavailable');
+    return safeStorage.decryptString(Buffer.from(o.data, 'base64'));
+  }
+  if (o.mode === 'aes') {
+    const salt = Buffer.from(o.salt, 'base64'), iv = Buffer.from(o.iv, 'base64'), tag = Buffer.from(o.tag, 'base64');
+    const d = crypto.createDecipheriv('aes-256-gcm', machineKey(salt), iv);
+    d.setAuthTag(tag);
+    return Buffer.concat([d.update(Buffer.from(o.data, 'base64')), d.final()]).toString('utf8');
+  }
+  throw new Error('unknown token format');
 }
 function writeToken(t) {
-  fs.writeFileSync(tokenPath, t.trim(), { mode: 0o600 });
+  const clean = String(t || '').trim();
+  if (!clean) return;
+  fs.writeFileSync(TOKEN_FILE, encryptToken(clean), { mode: 0o600 });
+  try { fs.chmodSync(TOKEN_FILE, 0o600); } catch (e) {}
+  try { if (fs.existsSync(LEGACY_TOKEN_FILE)) fs.unlinkSync(LEGACY_TOKEN_FILE); } catch (e) {}
+}
+function readToken() {
+  try {
+    if (fs.existsSync(TOKEN_FILE)) {
+      const t = decryptToken(fs.readFileSync(TOKEN_FILE, 'utf8')).trim();
+      if (t) return t;
+    }
+  } catch (e) { console.error('token decrypt error:', e && e.message ? e.message : e); }
+  // migrate legacy plaintext token
+  try {
+    if (fs.existsSync(LEGACY_TOKEN_FILE)) {
+      const legacy = fs.readFileSync(LEGACY_TOKEN_FILE, 'utf8').trim();
+      if (legacy) {
+        writeToken(legacy);
+        console.log('token migrated to encrypted storage');
+        return legacy;
+      }
+      try { fs.unlinkSync(LEGACY_TOKEN_FILE); } catch (e) {}
+    }
+  } catch (e) { /* ignore */ }
+  return '';
+}
+
+const OPENCODE_FILE = path.join(userData, 'opencode.enc');
+const LEGACY_OPENCODE_FILE = path.join(userData, 'opencode');
+function writeOpencodeKey(t) {
+  const clean = String(t || '').trim();
+  if (!clean) return false;
+  fs.writeFileSync(OPENCODE_FILE, encryptToken(clean), { mode: 0o600 });
+  try { fs.chmodSync(OPENCODE_FILE, 0o600); } catch (e) {}
+  try { if (fs.existsSync(LEGACY_OPENCODE_FILE)) fs.unlinkSync(LEGACY_OPENCODE_FILE); } catch (e) {}
+  return true;
+}
+function readOpencodeKey() {
+  try {
+    if (fs.existsSync(OPENCODE_FILE)) {
+      const k = decryptToken(fs.readFileSync(OPENCODE_FILE, 'utf8')).trim();
+      if (k) return k;
+    }
+  } catch (e) { console.error('opencode key decrypt error:', e && e.message ? e.message : e); }
+  try {
+    if (fs.existsSync(LEGACY_OPENCODE_FILE)) {
+      const legacy = fs.readFileSync(LEGACY_OPENCODE_FILE, 'utf8').trim();
+      if (legacy) { writeOpencodeKey(legacy); return legacy; }
+    }
+  } catch (e) { /* ignore */ }
+  return '';
 }
 
 function send(channel, payload) {
@@ -181,7 +267,7 @@ function logLine(line) {
   }
   send('log', clean);
 }
-function pushStatus() { send('status', { ...status, version: app.getVersion(), tokenSet: !!readToken() }); }
+function pushStatus() { send('status', { ...status, version: app.getVersion(), tokenSet: !!readToken(), opencodeSet: !!readOpencodeKey() }); }
 
 function startBot() {
   if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
@@ -196,10 +282,16 @@ function startBot() {
     return;
   }
   pushStatus();
+  const token = readToken();
+  if (!token) { status.online = false; status.error = 'Токен не указан'; pushStatus(); return; }
   const botJs = path.join(app.getAppPath(), 'bot.js');
   const nodeBin = nodeRuntime();
   console.log('bot runtime:', nodeBin);
-  botProc = spawn(nodeBin, [botJs], { env: botEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+  const env = botEnv();
+  delete env.SCMATH_TOKEN_PATH;
+  env.SCMATH_TOKEN_STDIN = '1';
+  botProc = spawn(nodeBin, [botJs], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  try { botProc.stdin.write(token + '\n'); botProc.stdin.end(); } catch (e) {}
   const pipe = (stream) => {
     let buf = '';
     stream.on('data', (d) => {
@@ -233,6 +325,14 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.once('ready-to-show', () => {
     win.show();
+    if (process.env.SCMATH_SECRETS_TEST) {
+      setTimeout(async () => {
+        try {
+          const out = await win.webContents.executeJavaScript(`(async()=>{const s=await window.scmath.getState();const r=await window.scmath.saveOpencodeKey('test-opencode-key-1234567890');const s2=await window.scmath.getState();return JSON.stringify({before:!!s.opencodeSet,ok:r.ok,after:!!s2.opencodeSet,leak:JSON.stringify(s2).includes('test-opencode-key')});})()`);
+          console.log('secrets test:', out);
+        } catch (e) { console.error('secrets test error', e); }
+      }, 2600);
+    }
     if (process.env.SCMATH_OPEN_PRICES) {
       setTimeout(() => { if (win && !win.isDestroyed()) win.webContents.send('open-prices'); }, 1200);
     }
@@ -325,7 +425,7 @@ function setupUpdater() {
   }
 }
 
-ipcMain.handle('get-state', () => ({ ...status, version: app.getVersion(), tokenSet: !!readToken(), logs, packaged: app.isPackaged, dataDir }));
+ipcMain.handle('get-state', () => ({ ...status, version: app.getVersion(), tokenSet: !!readToken(), opencodeSet: !!readOpencodeKey(), logs, packaged: app.isPackaged, dataDir }));
 ipcMain.handle('save-token', (_e, token) => {
   const t = String(token || '').trim();
   if (!t) return { ok: false, error: 'Пустой токен' };
@@ -351,6 +451,13 @@ ipcMain.handle('scan-image', async (_e, data, filename) => {
 });
 ipcMain.handle('get-prices', () => ({ ok: true, items: getPriceList() }));
 ipcMain.handle('save-prices', (_e, items) => savePriceList(items));
+
+ipcMain.handle('save-opencode-key', (_e, key) => {
+  const k = String(key || '').trim();
+  if (!k) return { ok: false, error: 'Пустой ключ' };
+  try { writeOpencodeKey(k); pushStatus(); return { ok: true }; }
+  catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
+});
 
 ipcMain.handle('pick-image', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }] });

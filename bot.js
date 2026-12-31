@@ -11,7 +11,6 @@ const auction = require('./lib/auction');
 const { DATA_DIR, TOKEN_PATH } = require('./lib/paths');
 const ROOT = __dirname;
 const ACTIVE_CHANNEL_ID = '1587910243755491500'; // #mathe
-const TOKEN = fs.readFileSync(TOKEN_PATH, 'utf8').trim();
 const STATE_PATH = path.join(DATA_DIR, 'state.json');
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -357,4 +356,21 @@ async function handleMessage(msg) {
 }
 
 process.on('unhandledRejection', (e) => console.error('unhandledRejection', e));
-client.login(TOKEN).catch(e => { console.error('Ошибка входа:', e.message); process.exit(1); });
+
+function readBotToken() {
+  if (process.env.SCMATH_TOKEN_STDIN === '1') {
+    return new Promise((resolve, reject) => {
+      let buf = '';
+      process.stdin.setEncoding('utf8');
+      process.stdin.on('data', (d) => { buf += d; });
+      process.stdin.on('end', () => resolve(buf.trim()));
+      process.stdin.on('error', reject);
+    });
+  }
+  try { return Promise.resolve(fs.readFileSync(TOKEN_PATH, 'utf8').trim()); }
+  catch (e) { return Promise.resolve(''); }
+}
+readBotToken().then((token) => {
+  if (!token) { console.error('Ошибка входа: токен не указан'); process.exit(1); }
+  return client.login(token);
+}).catch(e => { console.error('Ошибка входа:', e && e.message ? e.message : e); process.exit(1); });
