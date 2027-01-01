@@ -164,6 +164,24 @@ async function doScan(pngBuf) {
   return { scan, unknowns };
 }
 
+async function hasOwnReply(msg) {
+  try {
+    const fetched = await msg.channel.messages.fetch({ after: msg.id, limit: 50 });
+    for (const m of fetched.values()) {
+      if (m.author && client.user && m.author.id === client.user.id && m.reference && m.reference.messageId === msg.id) return true;
+    }
+  } catch (e) { /* ignore network/cache errors */ }
+  return false;
+}
+// If the same bot token is running on more than one device/process, only the first
+// responder should answer: wait a short random moment and check for an existing reply.
+async function claimMessage(msg) {
+  if (await hasOwnReply(msg)) return false;
+  await sleep(120 + Math.floor(Math.random() * 500));
+  if (await hasOwnReply(msg)) return false;
+  return true;
+}
+
 let catchingUp = false;
 async function catchUp() {
   if (catchingUp) return;
@@ -185,6 +203,7 @@ async function catchUp() {
       processed.add(m.id);
       rememberSeen(m.id);
       console.log(`[catchUp msg] ${m.author.tag} att=${imageAttachments(m).length} text=${JSON.stringify((m.content || '').slice(0, 60))}`);
+      if (!(await claimMessage(m))) { console.log('[dup] ответ уже есть, пропускаю', m.id); continue; }
       try { await handleMessage(m); } catch (e) { console.error('catchUp handle error:', e && e.message ? e.message : e); }
       await sleep(1200);
     }
@@ -238,6 +257,7 @@ client.on('messageCreate', async (msg) => {
   const content = (msg.content || '').trim();
   const images = imageAttachments(msg);
   console.log(`[msg] ${msg.author.tag} att=${images.length} text=${JSON.stringify(content.slice(0, 80))}`);
+  if (!(await claimMessage(msg))) { console.log('[dup] ответ уже есть, пропускаю', msg.id); return; }
   await handleMessage(msg);
 });
 

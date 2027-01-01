@@ -7,6 +7,8 @@ const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 
 app.setName('SCMath');
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) app.quit();
 const isDev = !app.isPackaged;
 const userData = app.getPath('userData');
 const dataDir = path.join(userData, 'data');
@@ -482,8 +484,9 @@ function startBot() {
   const env = botEnv();
   delete env.SCMATH_TOKEN_PATH;
   env.SCMATH_TOKEN_STDIN = '1';
-  botProc = spawn(nodeBin, [botJs], { env, stdio: ['pipe', 'pipe', 'pipe'] });
-  try { botProc.stdin.write(token + '\n'); botProc.stdin.end(); } catch (e) {}
+  const proc = spawn(nodeBin, [botJs], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  botProc = proc;
+  try { proc.stdin.write(token + '\n'); proc.stdin.end(); } catch (e) {}
   const pipe = (stream) => {
     let buf = '';
     stream.on('data', (d) => {
@@ -493,8 +496,9 @@ function startBot() {
     });
     stream.on('end', () => { if (buf.trim()) logLine(buf); });
   };
-  pipe(botProc.stdout); pipe(botProc.stderr);
-  botProc.on('exit', (code, signal) => {
+  pipe(proc.stdout); pipe(proc.stderr);
+  proc.on('exit', (code, signal) => {
+    if (botProc !== proc) return;
     botProc = null;
     status.online = false; status.ocr = false;
     if (!quitting) {
@@ -684,13 +688,22 @@ ipcMain.handle('pick-image', async () => {
   return runLocalScan(r.filePaths[0]);
 });
 
-app.whenReady().then(() => {
-  seedData();
-  createWindow();
-  createTray();
-  setupUpdater();
-  startBot();
-});
+if (gotSingleInstanceLock) {
+  app.on('second-instance', () => {
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+  });
+  app.whenReady().then(() => {
+    seedData();
+    createWindow();
+    createTray();
+    setupUpdater();
+    startBot();
+  });
+}
 app.on('before-quit', () => { quitting = true; if (botProc) { try { botProc.kill(); } catch (e) {} } });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') { /* stay in tray */ } });
 process.on('uncaughtException', (e) => { console.error('main error', e); });
