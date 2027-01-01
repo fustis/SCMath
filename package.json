@@ -1,6 +1,6 @@
 {
   "name": "scmath",
-  "version": "1.4.8",
+  "version": "1.4.9",
   "description": "SCMath — Discord-бот расчёта стоимости подарков STALZONE по скриншотам",
   "main": "electron/main.js",
   "scripts": {

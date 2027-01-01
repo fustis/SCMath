@@ -295,8 +295,52 @@ function seedData() {
   copyRec('display_icons', true);
   copyRec('display_icons.json', true);
   copyRec('tess-cache', false);
-  // User-editable files: seed only if absent
-  for (const rel of ['default_prices.json', 'auction_prices.json', 'custom_items.json', 'custom_icons']) copyRec(rel, false);
+  // Prices ship with the app: update bundled items on every app update, but keep
+  // prices the user changed manually in the app (compare against previous bundle).
+  const basePath = path.join(dataDir, 'price_base.json');
+  let bases = {};
+  try { bases = JSON.parse(fs.readFileSync(basePath, 'utf8')) || {}; } catch (e) { bases = {}; }
+  const mergePrices = (rel) => {
+    let bundled = [];
+    try {
+      const d = JSON.parse(fs.readFileSync(path.join(seed, rel), 'utf8'));
+      bundled = Array.isArray(d.items) ? d.items : [];
+    } catch (e) { return; }
+    if (!bundled.length) return;
+    const dst = path.join(dataDir, rel);
+    let current = [];
+    try {
+      const d = JSON.parse(fs.readFileSync(dst, 'utf8'));
+      current = Array.isArray(d.items) ? d.items : [];
+    } catch (e) { current = []; }
+    const prevBase = bases[rel] && typeof bases[rel] === 'object' ? bases[rel] : null;
+    const curMap = new Map();
+    for (const it of current) {
+      const name = String(it && it.name || '').trim();
+      const price = Number(it && it.price);
+      if (name && Number.isFinite(price) && price > 0) curMap.set(name, price);
+    }
+    const out = [], seen = new Set(), newBase = {};
+    for (const it of bundled) {
+      const name = String(it && it.name || '').trim();
+      const price = Number(it && it.price);
+      if (!name || !Number.isFinite(price) || price <= 0) continue;
+      seen.add(name);
+      newBase[name] = price;
+      let use = price;
+      if (prevBase && curMap.has(name) && prevBase[name] != null && Number(curMap.get(name)) !== Number(prevBase[name])) use = curMap.get(name);
+      out.push({ name, price: use });
+    }
+    for (const [name, price] of curMap) if (!seen.has(name)) out.push({ name, price });
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.writeFileSync(dst, JSON.stringify({ items: out }, null, 2));
+    bases[rel] = newBase;
+  };
+  mergePrices('default_prices.json');
+  mergePrices('auction_prices.json');
+  try { fs.writeFileSync(basePath, JSON.stringify(bases, null, 2)); } catch (e) {}
+  // Other user-editable files: seed only if absent
+  for (const rel of ['custom_items.json', 'custom_icons']) copyRec(rel, false);
 }
 
 const TOKEN_FILE = path.join(userData, 'token.enc');
