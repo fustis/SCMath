@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, shell, dialog, safeStorage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, shell, dialog, safeStorage, powerMonitor } = require('electron');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
@@ -734,6 +734,10 @@ if (gotSingleInstanceLock) {
     createTray();
     setupUpdater();
     startBot();
+    powerMonitor.on('resume', () => {
+      logLine('Система проснулась — перезапускаю бота для восстановления связи…');
+      setTimeout(() => { if (!quitting) startBot(); }, 1500);
+    });
   });
 }
 app.on('before-quit', () => { quitting = true; if (botProc) { try { botProc.kill(); } catch (e) {} } });
