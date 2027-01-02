@@ -5,6 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
+const { syncPrices } = require('../lib/price-sync');
 
 app.setName('SCMath');
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -698,6 +699,8 @@ if (gotSingleInstanceLock) {
   });
   app.whenReady().then(() => {
     seedData();
+    syncPrices({ dataDir, force: true }).catch(() => {});
+    setInterval(() => { syncPrices({ dataDir, force: true }).catch(() => {}); }, 5 * 60 * 1000);
     createWindow();
     createTray();
     setupUpdater();

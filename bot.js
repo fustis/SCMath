@@ -4,7 +4,8 @@ const path = require('path');
 const sharp = require('sharp');
 const { Client, GatewayIntentBits, Partials } = require('discord.js');
 const { scanInventory, getPool } = require('./lib/scan');
-const { parsePrices, compute, fmt, setDefaultPrice } = require('./lib/prices');
+const { parsePrices, compute, fmt, setDefaultPrice, loadDefaultPrices, loadAuctionPrices } = require('./lib/prices');
+const { syncPrices, getSyncedPrices } = require('./lib/price-sync');
 const { addCustomItem, loadCustomItems } = require('./lib/recognize');
 const auction = require('./lib/auction');
 
@@ -20,6 +21,7 @@ async function retry(fn, tries = 5, base = 1200) {
     try { return await fn(); }
     catch (e) {
       last = e;
+      if (e && e.permanent) throw e;
       console.error(`[retry ${i + 1}/${tries}]`, e && e.message ? e.message : e);
       if (i + 1 < tries) await sleep(base * (i + 1));
     }
@@ -71,7 +73,17 @@ async function downloadAttachment(att) {
   }, 5, 1500);
 }
 async function replySafe(msg, content) { return retry(() => msg.reply(content), 5, 1500); }
-async function editSafe(msg, content) { return retry(() => msg.edit(content), 5, 1500); }
+async function editSafe(msg, content) {
+  try {
+    return await retry(() => msg.edit(content).catch(e => {
+      if (e && (e.code === 10008 || /Unknown Message/i.test(e.message || ''))) e.permanent = true;
+      throw e;
+    }), 5, 1500);
+  } catch (e) {
+    if (e && e.permanent) return null;
+    throw e;
+  }
+}
 
 async function cropTile(pngBuf, tile) {
   const w = tile.x1 - tile.x0 + 1, h = tile.y1 - tile.y0 + 1;
@@ -164,22 +176,95 @@ async function doScan(pngBuf) {
   return { scan, unknowns };
 }
 
-async function hasOwnReply(msg) {
-  try {
-    const fetched = await msg.channel.messages.fetch({ after: msg.id, limit: 50 });
-    for (const m of fetched.values()) {
-      if (m.author && client.user && m.author.id === client.user.id && m.reference && m.reference.messageId === msg.id) return true;
-    }
-  } catch (e) { /* ignore network/cache errors */ }
-  return false;
+function normPriceName(s) {
+  return String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').trim();
 }
-// If the same bot token is running on more than one device/process, only the first
-// responder should answer: wait a short random moment and check for an existing reply.
+async function currentPriceLists() {
+  const c = getSyncedPrices();
+  if (c && c.ok && c.defaults.length && c.auction.length) return { defaults: c.defaults, auction: c.auction };
+  try { await syncPrices(); } catch (e) {}
+  const c2 = getSyncedPrices();
+  if (c2 && c2.ok && c2.defaults.length && c2.auction.length) return { defaults: c2.defaults, auction: c2.auction };
+  return { defaults: loadDefaultPrices(), auction: loadAuctionPrices() };
+}
+function replyPriceScore(content, prices) {
+  const defMap = new Map(prices.defaults.map(x => [normPriceName(x.name), x.price]));
+  const aucMap = new Map(prices.auction.map(x => [normPriceName(x.name), x.price]));
+  let matched = 0, score = 0;
+  for (const line of String(content || '').split('\n')) {
+    const m = line.match(/^•\s+(.+?)\s+—\s+\d+\s+шт:\s*скуп\s+([\d\s\u00a0]+)\s*₽\/шт(?:.*?аукцион\s+([\d\s\u00a0]+)\s*₽\/шт)?/);
+    if (!m) continue;
+    const name = normPriceName(m[1]);
+    const buy = parseInt(m[2].replace(/[\s\u00a0]/g, ''), 10);
+    const sell = m[3] ? parseInt(m[3].replace(/[\s\u00a0]/g, ''), 10) : null;
+    if (defMap.has(name)) { matched++; score += defMap.get(name) === buy ? 1 : -1; }
+    if (sell != null && aucMap.has(name)) { matched++; score += aucMap.get(name) === sell ? 1 : -1; }
+  }
+  return { matched, score };
+}
+async function ownRepliesTo(msg) {
+  const fetched = await msg.channel.messages.fetch({ after: msg.id, limit: 50 });
+  return [...fetched.values()]
+    .filter(m => m.author && client.user && m.author.id === client.user.id && m.reference && m.reference.messageId === msg.id)
+    .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+}
+// If the same bot token runs on multiple devices, only the most up-to-date reply
+// should remain. Stale-price replies are replaced and duplicate messages are removed.
 async function claimMessage(msg) {
-  if (await hasOwnReply(msg)) return false;
-  await sleep(120 + Math.floor(Math.random() * 500));
-  if (await hasOwnReply(msg)) return false;
+  const check = async () => {
+    let replies;
+    try { replies = await ownRepliesTo(msg); } catch (e) { return 'none'; }
+    if (!replies.length) return 'none';
+    if (replies.some(r => /^⏳/.test((r.content || '').trim()))) return 'pending';
+    const prices = await currentPriceLists();
+    for (const r of replies) {
+      const c = (r.content || '').trim();
+      if (!c || /^⚠️/.test(c)) continue;
+      const sc = replyPriceScore(c, prices);
+      if (sc.matched > 0 && sc.score === sc.matched) return 'answered';
+    }
+    // Existing replies are stale, unparseable or "не нашёл": answer so cleanup
+    // can keep the up-to-date result.
+    return 'stale';
+  };
+  let st = await check();
+  if (st === 'pending' || st === 'answered') return false;
+  await sleep(180 + Math.floor(Math.random() * 700));
+  st = await check();
+  if (st === 'pending' || st === 'answered') return false;
   return true;
+}
+async function cleanupReplies(userMsgId, channel) {
+  try {
+    const fetched = await channel.messages.fetch({ after: userMsgId, limit: 50 });
+    const replies = [...fetched.values()]
+      .filter(m => m.author && client.user && m.author.id === client.user.id && m.reference && m.reference.messageId === userMsgId)
+      .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+    if (replies.length < 2) return;
+    const finals = replies.filter(m => {
+      const c = (m.content || '').trim();
+      return c && !/^⏳/.test(c) && !/^⚠️/.test(c);
+    });
+    if (!finals.length) return;
+    const prices = await currentPriceLists();
+    const ranked = finals.map(m => {
+      const sc = replyPriceScore(m.content, prices);
+      return { m, matched: sc.matched, score: sc.score, ratio: sc.matched ? sc.score / sc.matched : -1 };
+    });
+    ranked.sort((a, b) => b.ratio - a.ratio || b.score - a.score || b.matched - a.matched ||
+      (BigInt(a.m.id) < BigInt(b.m.id) ? -1 : 1));
+    const keep = ranked[0];
+    const hasPending = replies.some(r => /^⏳/.test((r.content || '').trim()));
+    const perfect = keep.matched > 0 && keep.score === keep.matched;
+    if (hasPending && !perfect) return;
+    for (const r of replies) {
+      if (r.id === keep.m.id) continue;
+      try { await r.delete(); } catch (e) { /* already gone */ }
+    }
+  } catch (e) { /* ignore cleanup errors */ }
+}
+function scheduleCleanup(msg, delays = [1200, 4000]) {
+  for (const d of delays) setTimeout(() => { cleanupReplies(msg.id, msg.channel).catch(() => {}); }, d);
 }
 
 let catchingUp = false;
@@ -205,6 +290,7 @@ async function catchUp() {
       console.log(`[catchUp msg] ${m.author.tag} att=${imageAttachments(m).length} text=${JSON.stringify((m.content || '').slice(0, 60))}`);
       if (!(await claimMessage(m))) { console.log('[dup] ответ уже есть, пропускаю', m.id); continue; }
       try { await handleMessage(m); } catch (e) { console.error('catchUp handle error:', e && e.message ? e.message : e); }
+      scheduleCleanup(m);
       await sleep(1200);
     }
   } catch (e) { console.error('catchUp error:', e && e.message ? e.message : e); }
@@ -245,10 +331,17 @@ client.once('clientReady', () => {
   lastReadyAt = Date.now(); lastPingOkAt = Date.now();
   console.log(`SCMath готов: ${client.user.tag}, серверов: ${client.guilds.cache.size}`);
   Promise.resolve(getPool().ready).then(() => console.log('OCR готов')).catch(e => console.error('OCR init error', e));
+  syncPrices({ force: true }).catch(() => {});
+  setInterval(() => { syncPrices({ force: true }).catch(() => {}); }, 60000);
   setTimeout(() => catchUp().catch(() => {}), 1500);
 });
 
 client.on('messageCreate', async (msg) => {
+  if (client.user && msg.author && msg.author.id === client.user.id) {
+    const refId = msg.reference && msg.reference.messageId;
+    if (refId) setTimeout(() => { cleanupReplies(refId, msg.channel).catch(() => {}); }, 700);
+    return;
+  }
   if (msg.author.bot) return;
   if (msg.channelId !== ACTIVE_CHANNEL_ID) return;
   if (processed.has(msg.id)) return;
@@ -259,12 +352,27 @@ client.on('messageCreate', async (msg) => {
   console.log(`[msg] ${msg.author.tag} att=${images.length} text=${JSON.stringify(content.slice(0, 80))}`);
   if (!(await claimMessage(msg))) { console.log('[dup] ответ уже есть, пропускаю', msg.id); return; }
   await handleMessage(msg);
+  scheduleCleanup(msg);
+});
+client.on('messageUpdate', async (_oldMsg, newMsg) => {
+  try {
+    let m = newMsg;
+    if (!m || m.partial || !m.author || !m.content) m = await m.fetch().catch(() => null);
+    if (!m || !m.author || !client.user || m.author.id !== client.user.id) return;
+    const c = (m.content || '').trim();
+    if (!c || /^⏳/.test(c)) return;
+    const refId = m.reference && m.reference.messageId;
+    if (!refId) return;
+    setTimeout(() => { cleanupReplies(refId, m.channel).catch(() => {}); }, 700);
+    setTimeout(() => { cleanupReplies(refId, m.channel).catch(() => {}); }, 3000);
+  } catch (e) { /* ignore */ }
 });
 
 async function handleMessage(msg) {
   try {
     if (msg.author.bot) return;
     if (msg.channelId !== ACTIVE_CHANNEL_ID) return;
+    await syncPrices().catch(() => {});
     const content = (msg.content || '').trim();
     const images = imageAttachments(msg);
     const channelId = msg.channelId;
