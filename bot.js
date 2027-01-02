@@ -245,18 +245,25 @@ async function claimMessage(msg) {
   }
   return true;
 }
-async function cleanupReplies(userMsgId, channel) {
+async function pruneReplyGroup(replies) {
   try {
-    const fetched = await channel.messages.fetch({ after: userMsgId, limit: 50 });
-    const replies = [...fetched.values()]
-      .filter(m => m.author && client.user && m.author.id === client.user.id && m.reference && m.reference.messageId === userMsgId)
-      .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
-    if (replies.length < 2) return;
-    const finals = replies.filter(m => {
+    if (!replies || !replies.length) return;
+    const now = Date.now();
+    const sorted = replies.slice().sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+    const finals = sorted.filter(m => {
       const c = (m.content || '').trim();
       return c && !/^⏳/.test(c) && !/^⚠️/.test(c);
     });
-    if (!finals.length) return;
+    if (!finals.length) {
+      // Remove stuck placeholders/errors from dead instances.
+      for (const r of sorted) {
+        const c = (r.content || '').trim();
+        if (/^(?:⏳|⚠️)/.test(c) && r.createdTimestamp && now - r.createdTimestamp > 90000) {
+          try { await r.delete(); } catch (e) {}
+        }
+      }
+      return;
+    }
     const prices = await currentPriceLists();
     const ranked = finals.map(m => {
       const sc = replyPriceScore(m.content, prices);
@@ -265,13 +272,20 @@ async function cleanupReplies(userMsgId, channel) {
     ranked.sort((a, b) => b.ratio - a.ratio || b.score - a.score || b.matched - a.matched ||
       (BigInt(a.m.id) < BigInt(b.m.id) ? -1 : 1));
     const keep = ranked[0];
-    const hasPending = replies.some(r => /^⏳/.test((r.content || '').trim()));
     const perfect = keep.matched > 0 && keep.score === keep.matched;
-    if (hasPending && !perfect) return;
-    for (const r of replies) {
+    const hasFreshPending = sorted.some(r => /^⏳/.test((r.content || '').trim()) && r.createdTimestamp && now - r.createdTimestamp < 45000);
+    if (hasFreshPending && !perfect) return;
+    for (const r of sorted) {
       if (r.id === keep.m.id) continue;
       try { await r.delete(); } catch (e) { /* already gone */ }
     }
+  } catch (e) { /* ignore cleanup errors */ }
+}
+async function cleanupReplies(userMsgId, channel) {
+  try {
+    const fetched = await channel.messages.fetch({ after: userMsgId, limit: 50 });
+    const replies = [...fetched.values()].filter(m => m.author && client.user && m.author.id === client.user.id && m.reference && m.reference.messageId === userMsgId);
+    if (replies.length >= 2) await pruneReplyGroup(replies);
   } catch (e) { /* ignore cleanup errors */ }
 }
 function scheduleCleanup(msg, delays = [1200, 4000]) {
@@ -280,9 +294,16 @@ function scheduleCleanup(msg, delays = [1200, 4000]) {
 async function sweepDuplicates() {
   try {
     const ch = await client.channels.fetch(ACTIVE_CHANNEL_ID);
-    const msgs = await ch.messages.fetch({ limit: 20 });
-    const users = [...msgs.values()].filter(m => m.author && !m.author.bot).slice(0, 10);
-    for (const m of users) await cleanupReplies(m.id, ch);
+    const msgs = await ch.messages.fetch({ limit: 50 });
+    const groups = new Map();
+    for (const m of msgs.values()) {
+      if (!m.author || !client.user || m.author.id !== client.user.id) continue;
+      const refId = m.reference && m.reference.messageId;
+      if (!refId) continue;
+      if (!groups.has(refId)) groups.set(refId, []);
+      groups.get(refId).push(m);
+    }
+    for (const arr of groups.values()) await pruneReplyGroup(arr);
   } catch (e) { /* ignore sweep errors */ }
 }
 
