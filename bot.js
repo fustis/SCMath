@@ -5,7 +5,6 @@ const sharp = require('sharp');
 const { Client, GatewayIntentBits, Partials } = require('discord.js');
 const { scanInventory, getPool } = require('./lib/scan');
 const { parsePrices, compute, fmt, setDefaultPrice, loadDefaultPrices, loadAuctionPrices } = require('./lib/prices');
-const { syncPrices, getSyncedPrices } = require('./lib/price-sync');
 const { addCustomItem, loadCustomItems } = require('./lib/recognize');
 const auction = require('./lib/auction');
 
@@ -13,6 +12,46 @@ const { DATA_DIR, TOKEN_PATH } = require('./lib/paths');
 const ROOT = __dirname;
 const ACTIVE_CHANNEL_ID = '1587910243755491500'; // #mathe
 const STATE_PATH = path.join(DATA_DIR, 'state.json');
+const OWNER_PATH = path.join(DATA_DIR, 'owner.json');
+let bindCode = String(process.env.SCMATH_BIND_CODE || '').trim();
+try { if (!bindCode) bindCode = fs.readFileSync(path.join(DATA_DIR, 'bind_code.txt'), 'utf8').trim(); } catch (e) {}
+function loadOwner() {
+  try {
+    const o = JSON.parse(fs.readFileSync(OWNER_PATH, 'utf8'));
+    if (o && (o.id || o.username)) return o;
+  } catch (e) {}
+  return null;
+}
+let owner = loadOwner();
+function ownerNames() {
+  if (!owner) return [];
+  return [owner.id, owner.username, owner.globalName].filter(Boolean).map(x => String(x).replace(/^@/, '').toLowerCase());
+}
+function matchesOwner(user) {
+  if (!user) return false;
+  if (!owner) return false;
+  const id = String(user.id || '');
+  const names = [user.username, user.globalName, user.displayName, user.tag].filter(Boolean).map(x => String(x).replace(/^@/, '').toLowerCase());
+  return (owner.id && id === String(owner.id)) || names.some(n => ownerNames().includes(n));
+}
+function isBindCode(text) {
+  if (!bindCode) return false;
+  const norm = String(text || '').toUpperCase().replace(/\s+/g, '');
+  return norm.includes(bindCode.toUpperCase());
+}
+function saveOwner(user) {
+  owner = { id: String(user.id), username: user.username || '', globalName: user.globalName || user.displayName || '', boundAt: new Date().toISOString() };
+  try { fs.writeFileSync(OWNER_PATH, JSON.stringify(owner, null, 2)); } catch (e) {}
+}
+async function processBindIfNeeded(msg) {
+  if (owner) return false;
+  if (!msg || msg.author.bot) return false;
+  if (!isBindCode(msg.content)) return false;
+  saveOwner(msg.author);
+  console.log(`[bind] привязано к ${msg.author.username} (${msg.author.id})`);
+  try { await replySafe(msg, `✅ Приложение привязано к аккаунту ${msg.author.username}. Теперь на твои скриншоты отвечает это приложение с его ценами.`); } catch (e) {}
+  return true;
+}
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 async function retry(fn, tries = 5, base = 1200) {
@@ -179,12 +218,7 @@ async function doScan(pngBuf) {
 function normPriceName(s) {
   return String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').trim();
 }
-async function currentPriceLists() {
-  const c = getSyncedPrices();
-  if (c && c.ok && c.defaults.length && c.auction.length) return { defaults: c.defaults, auction: c.auction };
-  try { await syncPrices(); } catch (e) {}
-  const c2 = getSyncedPrices();
-  if (c2 && c2.ok && c2.defaults.length && c2.auction.length) return { defaults: c2.defaults, auction: c2.auction };
+function currentPriceLists() {
   return { defaults: loadDefaultPrices(), auction: loadAuctionPrices() };
 }
 function replyPriceScore(content, prices) {
@@ -281,8 +315,16 @@ async function pruneReplyGroup(replies) {
     }
   } catch (e) { /* ignore cleanup errors */ }
 }
+async function isOwnerMessageId(userMsgId, channel) {
+  if (!owner) return true;
+  try {
+    const um = await channel.messages.fetch(userMsgId);
+    return matchesOwner(um.author);
+  } catch (e) { return false; }
+}
 async function cleanupReplies(userMsgId, channel) {
   try {
+    if (!(await isOwnerMessageId(userMsgId, channel))) return;
     const fetched = await channel.messages.fetch({ after: userMsgId, limit: 50 });
     const replies = [...fetched.values()].filter(m => m.author && client.user && m.author.id === client.user.id && m.reference && m.reference.messageId === userMsgId);
     if (replies.length >= 2) await pruneReplyGroup(replies);
@@ -296,14 +338,26 @@ async function sweepDuplicates() {
     const ch = await client.channels.fetch(ACTIVE_CHANNEL_ID);
     const msgs = await ch.messages.fetch({ limit: 50 });
     const groups = new Map();
+    const userById = new Map();
     for (const m of msgs.values()) {
-      if (!m.author || !client.user || m.author.id !== client.user.id) continue;
+      if (!m.author) continue;
+      if (m.author.id !== client.user.id) userById.set(m.id, m);
+      if (m.author.id !== client.user.id) continue;
       const refId = m.reference && m.reference.messageId;
       if (!refId) continue;
       if (!groups.has(refId)) groups.set(refId, []);
       groups.get(refId).push(m);
     }
-    for (const arr of groups.values()) await pruneReplyGroup(arr);
+    for (const [refId, arr] of groups) {
+      if (owner) {
+        const um = userById.get(refId);
+        if (um && !matchesOwner(um.author)) continue;
+        if (!um) {
+          try { const fetched = await ch.messages.fetch(refId); if (!matchesOwner(fetched.author)) continue; } catch (e) { continue; }
+        }
+      }
+      await pruneReplyGroup(arr);
+    }
   } catch (e) { /* ignore sweep errors */ }
 }
 
@@ -327,6 +381,8 @@ async function catchUp() {
       if (processed.has(m.id)) continue;
       processed.add(m.id);
       rememberSeen(m.id);
+      if (await processBindIfNeeded(m)) continue;
+      if (!matchesOwner(m.author)) continue;
       console.log(`[catchUp msg] ${m.author.tag} att=${imageAttachments(m).length} text=${JSON.stringify((m.content || '').slice(0, 60))}`);
       if (!(await claimMessage(m))) { console.log('[dup] ответ уже есть, пропускаю', m.id); continue; }
       try { await handleMessage(m); } catch (e) { console.error('catchUp handle error:', e && e.message ? e.message : e); }
@@ -371,8 +427,6 @@ client.once('clientReady', () => {
   lastReadyAt = Date.now(); lastPingOkAt = Date.now();
   console.log(`SCMath готов: ${client.user.tag}, серверов: ${client.guilds.cache.size}`);
   Promise.resolve(getPool().ready).then(() => console.log('OCR готов')).catch(e => console.error('OCR init error', e));
-  syncPrices({ force: true }).catch(() => {});
-  setInterval(() => { syncPrices({ force: true }).catch(() => {}); }, 60000);
   setTimeout(() => { sweepDuplicates().catch(() => {}); }, 5000);
   setInterval(() => { sweepDuplicates().catch(() => {}); }, 5 * 60 * 1000);
   setTimeout(() => catchUp().catch(() => {}), 1500);
@@ -389,6 +443,8 @@ client.on('messageCreate', async (msg) => {
   if (processed.has(msg.id)) return;
   processed.add(msg.id);
   rememberSeen(msg.id);
+  if (await processBindIfNeeded(msg)) return;
+  if (!matchesOwner(msg.author)) return;
   const content = (msg.content || '').trim();
   const images = imageAttachments(msg);
   console.log(`[msg] ${msg.author.tag} att=${images.length} text=${JSON.stringify(content.slice(0, 80))}`);
@@ -414,7 +470,6 @@ async function handleMessage(msg) {
   try {
     if (msg.author.bot) return;
     if (msg.channelId !== ACTIVE_CHANNEL_ID) return;
-    await syncPrices().catch(() => {});
     const content = (msg.content || '').trim();
     const images = imageAttachments(msg);
     const channelId = msg.channelId;

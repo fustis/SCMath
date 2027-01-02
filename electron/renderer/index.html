@@ -166,6 +166,17 @@
         <div id="tokenMsg" class="hint" style="margin-top:8px"></div>
       </div>
 
+      <div class="card" id="bindCard">
+        <h3>Привязка Discord</h3>
+        <div id="bindStatus" class="hint" style="margin-bottom:8px">Проверяю…</div>
+        <div id="bindUnbound">
+          <div class="hint" style="margin-bottom:8px">Отправь это сообщение в #mathe с нужного Discord-аккаунта — приложение привяжется к нему и будет отвечать на его скрины своими ценами:</div>
+          <div class="row"><span id="bindCode" class="cmd" style="font-size:16px;padding:6px 10px"></span></div>
+        </div>
+        <div class="row" id="bindUnbindRow" style="display:none;margin-top:8px"><button id="btnUnbind" class="ghost">Отвязать</button></div>
+        <div id="bindMsg" class="hint" style="margin-top:8px"></div>
+      </div>
+
       <div class="card" id="openCodeCard">
         <h3>OpenCode API</h3>
         <div class="hint" style="margin-bottom:8px">Ключ для ИИ-функций. Хранится зашифрованным на этом компьютере и после сохранения не показывается.</div>
@@ -361,6 +372,35 @@ window.scmath.getState().then((st) => {
   for (const l of logs) appendLog(l);
   renderStatus(st);
 });
+
+function renderBind(info) {
+  const owner = info && info.owner;
+  const code = info && info.code;
+  $('bindCode').textContent = code || '—';
+  if (owner) {
+    const name = owner.globalName ? `${owner.globalName} (${owner.username || owner.id})` : (owner.username || owner.id);
+    $('bindStatus').textContent = 'Привязано к аккаунту: ' + name + '. На его скрины отвечает это приложение с его ценами.';
+    $('bindUnbound').style.display = 'none';
+    $('bindUnbindRow').style.display = '';
+  } else {
+    $('bindStatus').textContent = 'Не привязано — приложение пока не отвечает на скрины.';
+    $('bindUnbound').style.display = '';
+    $('bindUnbindRow').style.display = 'none';
+  }
+}
+async function refreshBind() {
+  try { renderBind(await window.scmath.getBind()); } catch (e) {}
+}
+$('btnUnbind').onclick = async () => {
+  $('bindMsg').textContent = 'Отвязываю…';
+  try {
+    const r = await window.scmath.unbindDevice();
+    $('bindMsg').textContent = 'Отвязано. Отправь новый код в #mathe для привязки.';
+    renderBind(r);
+  } catch (e) { $('bindMsg').textContent = 'Ошибка отвязки'; }
+};
+refreshBind();
+setInterval(refreshBind, 4000);
 
 // ---- local screenshot scan ----
 let scanning = false;

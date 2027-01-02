@@ -5,7 +5,6 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
-const { syncPrices } = require('../lib/price-sync');
 
 app.setName('SCMath');
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -27,8 +26,33 @@ function nodeRuntime() {
   if (process.platform === 'linux' && fs.existsSync('/usr/bin/node')) return '/usr/bin/node';
   return nodeName;
 }
+const OWNER_FILE = path.join(dataDir, 'owner.json');
+const BIND_CODE_FILE = path.join(dataDir, 'bind_code.txt');
+function ensureBindCode() {
+  try {
+    const c = fs.readFileSync(BIND_CODE_FILE, 'utf8').trim();
+    if (c) return c;
+  } catch (e) {}
+  const code = 'SCM-' + crypto.randomBytes(3).toString('hex').toUpperCase();
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(BIND_CODE_FILE, code, { mode: 0o600 });
+  } catch (e) {}
+  return code;
+}
+function rotateBindCode() {
+  try { fs.unlinkSync(BIND_CODE_FILE); } catch (e) {}
+  return ensureBindCode();
+}
+function readOwnerInfo() {
+  try {
+    const o = JSON.parse(fs.readFileSync(OWNER_FILE, 'utf8'));
+    if (o && (o.id || o.username)) return o;
+  } catch (e) {}
+  return null;
+}
 function botEnv() {
-  const env = { ...process.env, SCMATH_DATA_DIR: dataDir, SCMATH_TOKEN_PATH: tokenPath, OCR_WORKERS: '3' };
+  const env = { ...process.env, SCMATH_DATA_DIR: dataDir, SCMATH_TOKEN_PATH: tokenPath, OCR_WORKERS: '3', SCMATH_BIND_CODE: ensureBindCode() };
   delete env.ELECTRON_RUN_AS_NODE;
   return env;
 }
@@ -638,6 +662,13 @@ function setupUpdater() {
 }
 
 ipcMain.handle('get-state', () => ({ ...status, version: app.getVersion(), tokenSet: !!readToken(), opencodeSet: !!readOpencodeKey(), stalzoneSource: (getStalzoneCreds() || {}).source || null, logs, packaged: app.isPackaged, dataDir }));
+ipcMain.handle('get-bind', () => ({ code: ensureBindCode(), owner: readOwnerInfo() }));
+ipcMain.handle('unbind-device', () => {
+  try { fs.unlinkSync(OWNER_FILE); } catch (e) {}
+  rotateBindCode();
+  startBot();
+  return { ok: true, code: ensureBindCode(), owner: null };
+});
 ipcMain.handle('save-token', (_e, token) => {
   const t = String(token || '').trim();
   if (!t) return { ok: false, error: 'Пустой токен' };
@@ -699,8 +730,6 @@ if (gotSingleInstanceLock) {
   });
   app.whenReady().then(() => {
     seedData();
-    syncPrices({ dataDir, force: true }).catch(() => {});
-    setInterval(() => { syncPrices({ dataDir, force: true }).catch(() => {}); }, 5 * 60 * 1000);
     createWindow();
     createTray();
     setupUpdater();
