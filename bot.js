@@ -228,10 +228,21 @@ async function claimMessage(msg) {
     return 'stale';
   };
   let st = await check();
-  if (st === 'pending' || st === 'answered') return false;
-  await sleep(180 + Math.floor(Math.random() * 700));
-  st = await check();
-  if (st === 'pending' || st === 'answered') return false;
+  if (st === 'answered') return false;
+  if (st === 'none' || st === 'stale') {
+    await sleep(180 + Math.floor(Math.random() * 600));
+    st = await check();
+    if (st === 'answered') return false;
+    if (st === 'none' || st === 'stale') return true;
+  }
+  // Another instance is scanning. Wait briefly: if it produces an up-to-date
+  // result we skip; if it stays stuck or finishes with stale prices we answer.
+  for (let i = 0; i < 16; i++) {
+    await sleep(500);
+    st = await check();
+    if (st === 'answered') return false;
+    if (st === 'none' || st === 'stale') return true;
+  }
   return true;
 }
 async function cleanupReplies(userMsgId, channel) {
@@ -265,6 +276,14 @@ async function cleanupReplies(userMsgId, channel) {
 }
 function scheduleCleanup(msg, delays = [1200, 4000]) {
   for (const d of delays) setTimeout(() => { cleanupReplies(msg.id, msg.channel).catch(() => {}); }, d);
+}
+async function sweepDuplicates() {
+  try {
+    const ch = await client.channels.fetch(ACTIVE_CHANNEL_ID);
+    const msgs = await ch.messages.fetch({ limit: 20 });
+    const users = [...msgs.values()].filter(m => m.author && !m.author.bot).slice(0, 10);
+    for (const m of users) await cleanupReplies(m.id, ch);
+  } catch (e) { /* ignore sweep errors */ }
 }
 
 let catchingUp = false;
@@ -333,6 +352,8 @@ client.once('clientReady', () => {
   Promise.resolve(getPool().ready).then(() => console.log('OCR готов')).catch(e => console.error('OCR init error', e));
   syncPrices({ force: true }).catch(() => {});
   setInterval(() => { syncPrices({ force: true }).catch(() => {}); }, 60000);
+  setTimeout(() => { sweepDuplicates().catch(() => {}); }, 5000);
+  setInterval(() => { sweepDuplicates().catch(() => {}); }, 5 * 60 * 1000);
   setTimeout(() => catchUp().catch(() => {}), 1500);
 });
 
