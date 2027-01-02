@@ -74,6 +74,7 @@ function rememberSeen(id) {
   if (!state.lastSeenId || BigInt(id) > BigInt(state.lastSeenId)) { state.lastSeenId = id; saveState(); }
 }
 const processed = new Set();
+const ownReplyIds = new Set();
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.DirectMessages],
@@ -111,7 +112,11 @@ async function downloadAttachment(att) {
     } finally { clearTimeout(t); }
   }, 5, 1500);
 }
-async function replySafe(msg, content) { return retry(() => msg.reply(content), 5, 1500); }
+async function replySafe(msg, content) {
+  const r = await retry(() => msg.reply(content), 5, 1500);
+  if (r && r.id) ownReplyIds.add(r.id);
+  return r;
+}
 async function editSafe(msg, content) {
   try {
     return await retry(() => msg.edit(content).catch(e => {
@@ -438,7 +443,23 @@ client.once('clientReady', () => {
 client.on('messageCreate', async (msg) => {
   if (client.user && msg.author && msg.author.id === client.user.id) {
     const refId = msg.reference && msg.reference.messageId;
-    if (refId) setTimeout(() => { cleanupReplies(refId, msg.channel).catch(() => {}); }, 700);
+    if (refId) {
+      setTimeout(async () => {
+        if (ownReplyIds.has(msg.id)) return;
+        // Another copy of the bot answered a message owned by this bound account:
+        // remove its reply immediately so only this app's calculation is visible.
+        if (owner) {
+          try {
+            const um = await msg.channel.messages.fetch(refId);
+            if (um && matchesOwner(um.author)) {
+              try { await msg.delete(); return; } catch (e) {}
+            }
+          } catch (e) {}
+        }
+        cleanupReplies(refId, msg.channel).catch(() => {});
+      }, 650);
+      setTimeout(() => { cleanupReplies(refId, msg.channel).catch(() => {}); }, 2500);
+    }
     return;
   }
   if (msg.author.bot) return;
