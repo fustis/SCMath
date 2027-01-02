@@ -245,6 +245,9 @@ async function ownRepliesTo(msg) {
 // If the same bot token runs on multiple devices, only the most up-to-date reply
 // should remain. Stale-price replies are replaced and duplicate messages are removed.
 async function claimMessage(msg) {
+  // Bound instance is authoritative for its own Discord account: answer at once
+  // without waiting for stale copies on other devices; cleanup removes duplicates.
+  if (owner && matchesOwner(msg.author)) return true;
   const check = async () => {
     let replies;
     try { replies = await ownRepliesTo(msg); } catch (e) { return 'none'; }
